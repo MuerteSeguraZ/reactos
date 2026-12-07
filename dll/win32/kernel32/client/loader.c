@@ -285,9 +285,10 @@ BasepLoadLibraryAsDatafile(PWSTR Path, LPCWSTR Name, HMODULE *hModule)
 HINSTANCE
 WINAPI
 DECLSPEC_HOTPATCH
-LoadLibraryExW(LPCWSTR lpLibFileName,
-               HANDLE hFile,
-               DWORD dwFlags)
+LoadLibraryExW(
+    _In_ LPCWSTR lpLibFileName,
+    _Reserved_ HANDLE hFile,
+    _In_ DWORD dwFlags)
 {
     UNICODE_STRING DllName;
     HINSTANCE hInst;
@@ -336,13 +337,13 @@ LoadLibraryExW(LPCWSTR lpLibFileName,
     }
 
     /* Compute the load path */
-    SearchPath = BaseComputeProcessDllPath((dwFlags & LOAD_WITH_ALTERED_SEARCH_PATH) ?
-                                           DllName.Buffer : NULL,
-                                           NULL);
-    if (!SearchPath)
+    Status = BasepGetDllPath(DllName.Buffer,
+                             dwFlags & BASEP_DLL_PATH_FLAGS,
+                             &SearchPath);
+    if (!NT_SUCCESS(Status))
     {
         /* Getting DLL path failed, so set last error, free mem and return */
-        BaseSetLastNTError(STATUS_NO_MEMORY);
+        BaseSetLastNTError(Status);
         if (FreeString) RtlFreeUnicodeString(&DllName);
         return NULL;
     }

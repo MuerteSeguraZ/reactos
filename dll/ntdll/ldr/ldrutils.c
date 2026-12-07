@@ -670,14 +670,22 @@ Exit:
 /* NOTE: This function is totally b0rked and doesn't handle the parameters/functionality it should */
 BOOLEAN
 NTAPI
-LdrpResolveDllName(PWSTR DllPath,
-                   PWSTR DllName,
-                   PUNICODE_STRING FullDllName,
-                   PUNICODE_STRING BaseDllName)
+LdrpResolveDllName(
+    _In_opt_ PWSTR DllPath,
+    _In_ PWSTR DllName,
+    _Out_ PUNICODE_STRING FullDllName,
+    _Out_ PUNICODE_STRING BaseDllName)
 {
     PWCHAR NameBuffer, p1, p2 = 0;
     ULONG Length;
     ULONG BufSize = 500;
+
+    /* An empty path must not fall back to the current directory */
+    if (DllPath && !*DllPath &&
+        RtlDetermineDosPathNameType_U(DllName) == RtlPathTypeRelative)
+    {
+        return FALSE;
+    }
 
     /* Allocate space for full DLL name */
     FullDllName->Buffer = RtlAllocateHeap(LdrpHeap, 0, BufSize + sizeof(UNICODE_NULL));

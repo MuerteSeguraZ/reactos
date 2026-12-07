@@ -130,6 +130,24 @@ extern WaitForInputIdleType UserWaitForInputIdleRoutine;
 #define PRIV_DELETE_ON_SUCCESS      0x1
 #define PRIV_ALLOW_NON_TRACKABLE    0x2
 
+/* LOAD_LIBRARY_SEARCH_* flags */
+#define BASEP_LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR          0x00000100
+#define BASEP_LOAD_LIBRARY_SEARCH_APPLICATION_DIR       0x00000200
+#define BASEP_LOAD_LIBRARY_SEARCH_USER_DIRS             0x00000400
+#define BASEP_LOAD_LIBRARY_SEARCH_SYSTEM32              0x00000800
+#define BASEP_LOAD_LIBRARY_SEARCH_DEFAULT_DIRS          0x00001000
+#define BASEP_LOAD_LIBRARY_SAFE_CURRENT_DIRS            0x00002000
+#define BASEP_LOAD_LIBRARY_SEARCH_SYSTEM32_NO_FORWARDER 0x00004000
+#define BASEP_LOAD_LIBRARY_SEARCH_MASK                  0x00005F00
+
+/* Flags that influence the DLL search path */
+#define BASEP_DLL_PATH_FLAGS \
+    (LOAD_WITH_ALTERED_SEARCH_PATH | BASEP_LOAD_LIBRARY_SAFE_CURRENT_DIRS | \
+     BASEP_LOAD_LIBRARY_SEARCH_MASK)
+
+/* Flags accepted by SetDefaultDllDirectories */
+#define BASEP_SET_DEFAULT_DLL_DIRS_MASK                 0x00007E00
+
 /* GLOBAL VARIABLES **********************************************************/
 
 extern BOOL bIsFileApiAnsi;
@@ -315,6 +333,14 @@ WINAPI
 BaseComputeProcessDllPath(
     IN LPWSTR FullPath,
     IN PVOID Environment
+);
+
+NTSTATUS
+WINAPI
+BasepGetDllPath(
+    _In_ PCWSTR DllName,
+    _In_ ULONG Flags,
+    _Out_ PWSTR* DllPath
 );
 
 LPWSTR
