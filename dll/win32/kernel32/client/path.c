@@ -1501,10 +1501,9 @@ AddDllDirectory(
         return NULL;
     }
 
-    Status = RtlDosPathNameToNtPathName_U_WithStatus(NewDirectory, &NtPath, NULL, NULL);
-    if (!NT_SUCCESS(Status))
+    if (!RtlDosPathNameToNtPathName_U(NewDirectory, &NtPath, NULL, NULL))
     {
-        BaseSetLastNTError(Status);
+        BaseSetLastNTError(STATUS_OBJECT_PATH_NOT_FOUND);
         return NULL;
     }
 
