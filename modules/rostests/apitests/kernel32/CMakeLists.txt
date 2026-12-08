@@ -8,6 +8,7 @@ list(APPEND SOURCE
     CreateProcess.c
     DefaultActCtx.c
     DeviceIoControl.c
+    DllDirectories.c
     DnsHostnameToComputerName.c
     dosdev.c
     EnumSystemCodePages.c
