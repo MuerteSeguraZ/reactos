@@ -870,16 +870,6 @@ interface IServiceThreadPoolConfig : IUnknown
 
 [
     object,
-    uuid(59F4C2A3-D3D7-4A31-B6E4-6AB3177C50B9),
-    pointer_default(unique)
-]
-interface IServiceTransactionConfig : IServiceTransactionConfigBase
-{
-    HRESULT ConfigureBYOT([in] ITransaction *pITxByot);
-}
-
-[
-    object,
     uuid(772B3FBE-6FFD-42FB-B5F8-8F9B260F3810),
     pointer_default(unique)
 ]
@@ -890,6 +880,16 @@ interface IServiceTransactionConfigBase : IUnknown
     HRESULT TransactionTimeout([in] DWORD ulTimeoutSec);
     HRESULT BringYourOwnTransaction([in] LPCWSTR szTipURL);
     HRESULT NewTransactionDescription([in] LPCWSTR szTxDesc);
+}
+
+[
+    object,
+    uuid(59F4C2A3-D3D7-4A31-B6E4-6AB3177C50B9),
+    pointer_default(unique)
+]
+interface IServiceTransactionConfig : IServiceTransactionConfigBase
+{
+    HRESULT ConfigureBYOT([in] ITransaction *pITxByot);
 }
 
 [

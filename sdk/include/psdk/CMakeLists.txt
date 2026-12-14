@@ -28,6 +28,7 @@ list(APPEND SOURCE
     comadmin.idl
     comcat.idl
     commoncontrols.idl
+    comsvcs.idl
     control.idl
     cor.idl
     cordebug.idl

@@ -22,6 +22,7 @@ list(APPEND IDL_SOURCES
     comadmin.idl
     comcat.idl
     commoncontrols.idl
+    comsvcs.idl
 #    confpriv.idl
     ctffunc.idl
 #    ctfbui.idl

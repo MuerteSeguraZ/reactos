@@ -56,6 +56,7 @@ AddReg=Classes
 11,,comadmin.dll,1
 11,,comcat.dll,1
 11,,comdlg32.dll,1
+11,,comsvcs.dll,1
 11,,cryptdlg.dll,1
 11,,cryptnet.dll,1
 11,,d3dxof.dll,1

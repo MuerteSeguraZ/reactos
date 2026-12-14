@@ -1,0 +1,75 @@
+/*
+ * PROJECT:     ReactOS COM+ services
+ * LICENSE:     MIT (https://spdx.org/licenses/MIT)
+ * PURPOSE:     Private definitions for COM+ services
+ * COPYRIGHT:   Copyright 2026 Alex Mendoza <05alex.mendozaa@gmail.com>
+ */
+
+#ifndef _COMSVCS_PRIVATE_H
+#define _COMSVCS_PRIVATE_H
+
+#include <stdarg.h>
+
+#define WIN32_NO_STATUS
+#define COBJMACROS
+#define CONST_VTABLE
+
+#include <windef.h>
+#include <winbase.h>
+#include <winreg.h>
+#include <ole2.h>
+#include <oleauto.h>
+#include <comsvcs.h>
+
+#ifndef CONTEXT_E_NOCONTEXT
+#define CONTEXT_E_NOCONTEXT ((HRESULT)0x8004E004L)
+#endif // CONTEXT_E_NOCONTEXT
+
+extern HINSTANCE g_hInstance;
+extern LONG g_ObjectCount;
+
+/* typelib.c */
+_Check_return_
+HRESULT
+ComSvcsGetTypeInfo(
+    _In_ REFIID Iid,
+    _Outptr_ ITypeInfo **TypeInfo);
+
+_Check_return_
+HRESULT
+ComSvcsGetIDsOfNames(
+    _In_ REFIID Iid,
+    _In_reads_(NameCount) LPOLESTR *Names,
+    _In_ UINT NameCount,
+    _Out_writes_(NameCount) DISPID *DispIds);
+
+_Check_return_
+HRESULT
+ComSvcsInvoke(
+    _In_ PVOID Instance,
+    _In_ REFIID Iid,
+    _In_ DISPID DispId,
+    _In_ WORD Flags,
+    _In_ DISPPARAMS *Params,
+    _Out_opt_ VARIANT *Result,
+    _Out_opt_ EXCEPINFO *ExcepInfo,
+    _Out_opt_ UINT *ArgErr);
+
+VOID
+ComSvcsReleaseTypeLib(VOID);
+
+/* spm.c */
+VOID
+SpmInitialize(VOID);
+
+VOID
+SpmUninitialize(VOID);
+
+_Check_return_
+HRESULT
+SpmCreateManager(
+    _In_opt_ IUnknown *Outer,
+    _In_ REFIID Riid,
+    _Outptr_ PVOID *Object);
+
+#endif // _COMSVCS_PRIVATE_H

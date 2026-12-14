@@ -32,7 +32,7 @@ static int g_Failed = 0;
 #define skip(...) do { printf("%s:%d: Tests skipped: ", __FILE__, __LINE__); printf(__VA_ARGS__); } while (0)
 #define START_TEST(name) \
     extern "C" void func_##name(void); \
-    int main(void) { func_##name(); printf("%d tests executed, %d failures\n", g_Total, g_Failed); return g_Failed != 0; } \
+    int main(void) { setvbuf(stdout, NULL, _IONBF, 0); func_##name(); printf("%d tests executed, %d failures\n", g_Total, g_Failed); return g_Failed != 0; } \
     extern "C" void func_##name(void)
 
 #else
