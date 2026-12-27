@@ -1,4 +1,4 @@
-add_executable(comsvcs_apitest comsvcs.cpp testlist.c)
+add_executable(comsvcs_apitest comsvcs.cpp dispenser.cpp testlist.c)
 target_link_libraries(comsvcs_apitest wine uuid cpprt)
 set_module_type(comsvcs_apitest win32cui)
 add_importlibs(comsvcs_apitest ole32 oleaut32 user32 msvcrt kernel32)

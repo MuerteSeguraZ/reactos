@@ -1,6 +1,7 @@
 spec2def(comsvcs.dll comsvcs.spec)
 
 list(APPEND SOURCE
+    dispenser.c
     main.c
     spm.c
     typelib.c

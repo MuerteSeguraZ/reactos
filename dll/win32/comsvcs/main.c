@@ -12,9 +12,28 @@
 #define SPM_PROGID_VERSIONED    L"MTxSpm.SharedPropertyGroupManager.1"
 #define SPM_CLASS_NAME          L"PropGroupManagerObject Class"
 
+#define DISP_CLSID_STRING       L"{ECABB0C0-7F19-11D2-978E-0000F8757E2A}"
+#define DISP_CLASS_NAME         L"DispenserManager"
+
+typedef HRESULT (*PFN_CREATE_OBJECT)(IUnknown *Outer, REFIID Riid, PVOID *Object);
+
+typedef struct _CLASS_FACTORY
+{
+    IClassFactory IClassFactory_iface;
+    PFN_CREATE_OBJECT Create;
+} CLASS_FACTORY, *PCLASS_FACTORY;
+
 HINSTANCE g_hInstance = NULL;
 LONG g_ObjectCount = 0;
 static LONG g_LockCount = 0;
+
+static
+PCLASS_FACTORY
+impl_from_IClassFactory(
+    _In_ IClassFactory *iface)
+{
+    return CONTAINING_RECORD(iface, CLASS_FACTORY, IClassFactory_iface);
+}
 
 static
 HRESULT
@@ -64,11 +83,13 @@ factory_CreateInstance(
     _In_ REFIID riid,
     _COM_Outptr_ PVOID *ppvObject)
 {
+    PCLASS_FACTORY This = impl_from_IClassFactory(iface);
+
     if (ppvObject == NULL)
         return E_POINTER;
 
     *ppvObject = NULL;
-    return SpmCreateManager(pUnkOuter, riid, ppvObject);
+    return This->Create(pUnkOuter, riid, ppvObject);
 }
 
 static
@@ -95,7 +116,8 @@ static const IClassFactoryVtbl g_FactoryVtbl =
     factory_LockServer
 };
 
-static IClassFactory g_Factory = { &g_FactoryVtbl };
+static CLASS_FACTORY g_SpmFactory = { { &g_FactoryVtbl }, SpmCreateManager };
+static CLASS_FACTORY g_DispenserFactory = { { &g_FactoryVtbl }, DispCreateManager };
 
 static
 HRESULT
@@ -131,12 +153,14 @@ DllMain(
             g_hInstance = hinstDLL;
             DisableThreadLibraryCalls(hinstDLL);
             SpmInitialize();
+            DispInitialize();
             break;
 
         case DLL_PROCESS_DETACH:
             if (lpvReserved == NULL)
             {
                 ComSvcsReleaseTypeLib();
+                DispUninitialize();
                 SpmUninitialize();
             }
             break;
@@ -173,10 +197,14 @@ DllGetClassObject(
         return E_POINTER;
 
     *ppv = NULL;
-    if (!IsEqualCLSID(rclsid, &CLSID_SharedPropertyGroupManager))
-        return CLASS_E_CLASSNOTAVAILABLE;
 
-    return IClassFactory_QueryInterface(&g_Factory, riid, ppv);
+    if (IsEqualCLSID(rclsid, &CLSID_SharedPropertyGroupManager))
+        return IClassFactory_QueryInterface(&g_SpmFactory.IClassFactory_iface, riid, ppv);
+
+    if (IsEqualCLSID(rclsid, &CLSID_DispenserManager))
+        return IClassFactory_QueryInterface(&g_DispenserFactory.IClassFactory_iface, riid, ppv);
+
+    return CLASS_E_CLASSNOTAVAILABLE;
 }
 
 /**
@@ -184,18 +212,19 @@ DllGetClassObject(
  * Tells COM whether the DLL can be unloaded.
  *
  * @return
- * S_OK if no objects or locks remain, S_FALSE otherwise.
+ * S_OK if no objects or locks remain and no dispenser was used, S_FALSE otherwise.
  **/
 HRESULT
 WINAPI
 DllCanUnloadNow(VOID)
 {
-    return (g_ObjectCount == 0 && g_LockCount == 0) ? S_OK : S_FALSE;
+    return (g_ObjectCount == 0 && g_LockCount == 0 && !DispIsInUse()) ? S_OK : S_FALSE;
 }
 
 /**
  * @brief
- * Registers the type library and the Shared Property Manager class.
+ * Registers the type library, the Shared Property Manager and the
+ * Dispenser Manager classes.
  *
  * @return
  * S_OK on success, an error code otherwise.
@@ -256,7 +285,20 @@ DllRegisterServer(VOID)
     if (FAILED(hr))
         return hr;
 
-    return RegSetString(HKEY_CLASSES_ROOT, SPM_PROGID_VERSIONED L"\\CLSID", NULL, SPM_CLSID_STRING);
+    hr = RegSetString(HKEY_CLASSES_ROOT, SPM_PROGID_VERSIONED L"\\CLSID", NULL, SPM_CLSID_STRING);
+    if (FAILED(hr))
+        return hr;
+
+    hr = RegSetString(HKEY_CLASSES_ROOT, L"CLSID\\" DISP_CLSID_STRING, NULL, DISP_CLASS_NAME);
+    if (FAILED(hr))
+        return hr;
+
+    hr = RegSetString(HKEY_CLASSES_ROOT, L"CLSID\\" DISP_CLSID_STRING L"\\InprocServer32", NULL, Path);
+    if (FAILED(hr))
+        return hr;
+
+    return RegSetString(HKEY_CLASSES_ROOT, L"CLSID\\" DISP_CLSID_STRING L"\\InprocServer32",
+                        L"ThreadingModel", L"Both");
 }
 
 /**
@@ -280,7 +322,9 @@ DllUnregisterServer(VOID)
         SPM_PROGID L"\\CLSID",
         SPM_PROGID,
         SPM_PROGID_VERSIONED L"\\CLSID",
-        SPM_PROGID_VERSIONED
+        SPM_PROGID_VERSIONED,
+        L"CLSID\\" DISP_CLSID_STRING L"\\InprocServer32",
+        L"CLSID\\" DISP_CLSID_STRING
     };
     ULONG i;
 

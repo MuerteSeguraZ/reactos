@@ -72,4 +72,22 @@ SpmCreateManager(
     _In_ REFIID Riid,
     _Outptr_ PVOID *Object);
 
+/* dispenser.c */
+VOID
+DispInitialize(VOID);
+
+VOID
+DispUninitialize(VOID);
+
+_Check_return_
+BOOL
+DispIsInUse(VOID);
+
+_Check_return_
+HRESULT
+DispCreateManager(
+    _In_opt_ IUnknown *Outer,
+    _In_ REFIID Riid,
+    _Outptr_ PVOID *Object);
+
 #endif // _COMSVCS_PRIVATE_H
