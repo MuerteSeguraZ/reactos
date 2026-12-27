@@ -10,6 +10,7 @@ import "oaidl.idl";
 import "objidl.idl";
 import "transact.idl";
 import "comadmin.idl";
+import "txdtc.idl";
 
 interface ISecurityCertificateColl;
 interface ISecurityIdentityColl;
@@ -890,6 +891,33 @@ interface IServiceTransactionConfigBase : IUnknown
 interface IServiceTransactionConfig : IServiceTransactionConfigBase
 {
     HRESULT ConfigureBYOT([in] ITransaction *pITxByot);
+}
+
+[
+    object,
+    uuid(02558374-DF2E-4DAE-BD6B-1D5C994F9BDC),
+    pointer_default(unique)
+]
+interface ITransactionProxy : IUnknown
+{
+    HRESULT Commit([in] GUID guid);
+    HRESULT Abort();
+    HRESULT Promote([out] ITransaction **pTransaction);
+    HRESULT CreateVoter([in] ITransactionVoterNotifyAsync2 *pTxAsync,
+                        [out] ITransactionVoterBallotAsync2 **ppBallot);
+    HRESULT GetIsolationLevel([out, retval] ISOLEVEL *pIsoLevel);
+    HRESULT GetIdentifier([out, retval] GUID *pIdentifier);
+    HRESULT IsReusable([out] BOOL *pfIsReusable);
+}
+
+[
+    object,
+    uuid(33CAF1A1-FCB8-472B-B45E-967448DED6D8),
+    pointer_default(unique)
+]
+interface IServiceSysTxnConfig : IServiceTransactionConfig
+{
+    HRESULT ConfigureBYOTSysTxn([in] ITransactionProxy *pTxProxy);
 }
 
 [

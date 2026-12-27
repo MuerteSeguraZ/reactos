@@ -4,6 +4,7 @@ list(APPEND SOURCE
     dispenser.c
     main.c
     spm.c
+    serviceconfig.cpp
     typelib.c
     comsvcs_private.h)
 

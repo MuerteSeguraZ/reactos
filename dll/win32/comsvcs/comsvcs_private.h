@@ -25,6 +25,10 @@
 #define CONTEXT_E_NOCONTEXT ((HRESULT)0x8004E004L)
 #endif // CONTEXT_E_NOCONTEXT
 
+#ifdef __cplusplus
+extern "C" {
+#endif // __cplusplus
+
 extern HINSTANCE g_hInstance;
 extern LONG g_ObjectCount;
 
@@ -89,5 +93,17 @@ DispCreateManager(
     _In_opt_ IUnknown *Outer,
     _In_ REFIID Riid,
     _Outptr_ PVOID *Object);
+
+/* serviceconfig.cpp */
+_Check_return_
+HRESULT
+SvcCfgCreate(
+    _In_opt_ IUnknown *Outer,
+    _In_ REFIID Riid,
+    _Outptr_ PVOID *Object);
+
+#ifdef __cplusplus
+}
+#endif // __cplusplus
 
 #endif // _COMSVCS_PRIVATE_H

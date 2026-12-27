@@ -15,6 +15,11 @@
 #define DISP_CLSID_STRING       L"{ECABB0C0-7F19-11D2-978E-0000F8757E2A}"
 #define DISP_CLASS_NAME         L"DispenserManager"
 
+#define CSC_CLSID_STRING        L"{ECABB0C8-7F19-11D2-978E-0000F8757E2A}"
+#define CSC_PROGID              L"COMSVCS.CServiceConfig"
+#define CSC_PROGID_VERSIONED    L"COMSVCS.CServiceConfig.1"
+#define CSC_CLASS_NAME          L"CServiceConfig Class"
+
 typedef HRESULT (*PFN_CREATE_OBJECT)(IUnknown *Outer, REFIID Riid, PVOID *Object);
 
 typedef struct _CLASS_FACTORY
@@ -118,6 +123,7 @@ static const IClassFactoryVtbl g_FactoryVtbl =
 
 static CLASS_FACTORY g_SpmFactory = { { &g_FactoryVtbl }, SpmCreateManager };
 static CLASS_FACTORY g_DispenserFactory = { { &g_FactoryVtbl }, DispCreateManager };
+static CLASS_FACTORY g_SvcCfgFactory = { { &g_FactoryVtbl }, SvcCfgCreate };
 
 static
 HRESULT
@@ -138,6 +144,42 @@ RegSetString(
                             (lstrlenW(Value) + 1) * sizeof(WCHAR));
     RegCloseKey(hKey);
     return HRESULT_FROM_WIN32(Result);
+}
+
+static
+HRESULT
+RegisterServiceConfig(
+    _In_ PCWSTR Path)
+{
+    const struct
+    {
+        PCWSTR SubKey;
+        PCWSTR ValueName;
+        PCWSTR Value;
+    } Values[] =
+    {
+        { L"CLSID\\" CSC_CLSID_STRING, NULL, CSC_CLASS_NAME },
+        { L"CLSID\\" CSC_CLSID_STRING L"\\InprocServer32", NULL, Path },
+        { L"CLSID\\" CSC_CLSID_STRING L"\\InprocServer32", L"ThreadingModel", L"Free" },
+        { L"CLSID\\" CSC_CLSID_STRING L"\\ProgID", NULL, CSC_PROGID_VERSIONED },
+        { L"CLSID\\" CSC_CLSID_STRING L"\\VersionIndependentProgID", NULL, CSC_PROGID },
+        { CSC_PROGID, NULL, CSC_CLASS_NAME },
+        { CSC_PROGID L"\\CLSID", NULL, CSC_CLSID_STRING },
+        { CSC_PROGID L"\\CurVer", NULL, CSC_PROGID_VERSIONED },
+        { CSC_PROGID_VERSIONED, NULL, CSC_CLASS_NAME },
+        { CSC_PROGID_VERSIONED L"\\CLSID", NULL, CSC_CLSID_STRING }
+    };
+    HRESULT hr;
+    ULONG i;
+
+    for (i = 0; i < ARRAYSIZE(Values); i++)
+    {
+        hr = RegSetString(HKEY_CLASSES_ROOT, Values[i].SubKey, Values[i].ValueName, Values[i].Value);
+        if (FAILED(hr))
+            return hr;
+    }
+
+    return S_OK;
 }
 
 BOOL
@@ -204,6 +246,9 @@ DllGetClassObject(
     if (IsEqualCLSID(rclsid, &CLSID_DispenserManager))
         return IClassFactory_QueryInterface(&g_DispenserFactory.IClassFactory_iface, riid, ppv);
 
+    if (IsEqualCLSID(rclsid, &CLSID_CServiceConfig))
+        return IClassFactory_QueryInterface(&g_SvcCfgFactory.IClassFactory_iface, riid, ppv);
+
     return CLASS_E_CLASSNOTAVAILABLE;
 }
 
@@ -223,8 +268,7 @@ DllCanUnloadNow(VOID)
 
 /**
  * @brief
- * Registers the type library, the Shared Property Manager and the
- * Dispenser Manager classes.
+ * Registers the type library and the classes served by this DLL.
  *
  * @return
  * S_OK on success, an error code otherwise.
@@ -297,8 +341,12 @@ DllRegisterServer(VOID)
     if (FAILED(hr))
         return hr;
 
-    return RegSetString(HKEY_CLASSES_ROOT, L"CLSID\\" DISP_CLSID_STRING L"\\InprocServer32",
-                        L"ThreadingModel", L"Both");
+    hr = RegSetString(HKEY_CLASSES_ROOT, L"CLSID\\" DISP_CLSID_STRING L"\\InprocServer32",
+                      L"ThreadingModel", L"Both");
+    if (FAILED(hr))
+        return hr;
+
+    return RegisterServiceConfig(Path);
 }
 
 /**
@@ -324,7 +372,16 @@ DllUnregisterServer(VOID)
         SPM_PROGID_VERSIONED L"\\CLSID",
         SPM_PROGID_VERSIONED,
         L"CLSID\\" DISP_CLSID_STRING L"\\InprocServer32",
-        L"CLSID\\" DISP_CLSID_STRING
+        L"CLSID\\" DISP_CLSID_STRING,
+        L"CLSID\\" CSC_CLSID_STRING L"\\VersionIndependentProgID",
+        L"CLSID\\" CSC_CLSID_STRING L"\\ProgID",
+        L"CLSID\\" CSC_CLSID_STRING L"\\InprocServer32",
+        L"CLSID\\" CSC_CLSID_STRING,
+        CSC_PROGID L"\\CurVer",
+        CSC_PROGID L"\\CLSID",
+        CSC_PROGID,
+        CSC_PROGID_VERSIONED L"\\CLSID",
+        CSC_PROGID_VERSIONED
     };
     ULONG i;
 
