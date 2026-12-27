@@ -55,7 +55,11 @@ static const GUID kIidGroup = { 0x2A005C07, 0xA5DE, 0x11CF, { 0x9E, 0x66, 0x00, 
 static const GUID kIidProperty = { 0x2A005C01, 0xA5DE, 0x11CF, { 0x9E, 0x66, 0x00, 0xAA, 0x00, 0xA3, 0xF4, 0x64 } };
 
 #define test_hr(hr, expected) \
-    ok((hr) == (expected), "hr = 0x%08lx, expected 0x%08lx\n", (unsigned long)(hr), (unsigned long)(expected))
+    do { \
+        HRESULT test_hr_value = (hr); \
+        ok(test_hr_value == (expected), "hr = 0x%08lx, expected 0x%08lx\n", (unsigned long)test_hr_value, \
+           (unsigned long)(expected)); \
+    } while (0)
 
 #define SENTINEL_BOOL ((VARIANT_BOOL)0x55)
 #define SENTINEL_PTR ((void *)0x1)

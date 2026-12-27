@@ -56,7 +56,11 @@ static const GUID kIidObject = { 0x6EB22871, 0x8A19, 0x11D0, { 0x81, 0xB6, 0x00,
 static const GUID kIidCollection = { 0x6EB22872, 0x8A19, 0x11D0, { 0x81, 0xB6, 0x00, 0xA0, 0xC9, 0x23, 0x1C, 0x29 } };
 
 #define test_hr(hr, expected) \
-    ok((hr) == (expected), "hr = 0x%08lx, expected 0x%08lx\n", (unsigned long)(hr), (unsigned long)(expected))
+    do { \
+        HRESULT test_hr_value = (hr); \
+        ok(test_hr_value == (expected), "hr = 0x%08lx, expected 0x%08lx\n", (unsigned long)test_hr_value, \
+           (unsigned long)(expected)); \
+    } while (0)
 
 static void check_dispid(IDispatch *disp, const WCHAR *name, DISPID expected)
 {
