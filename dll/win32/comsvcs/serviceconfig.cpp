@@ -7,6 +7,10 @@
 
 #include "comsvcs_private.h"
 
+/* The IID Windows queries config objects for */
+const GUID IID_IServiceConfigData =
+    { 0x374093DF, 0xB5E7, 0x4B91, { 0x84, 0x45, 0x51, 0x02, 0xC0, 0x62, 0xC2, 0xC9 } };
+
 static
 HRESULT
 set_string(
@@ -54,7 +58,8 @@ class CServiceConfig final :
     public IServiceComTIIntrinsicsConfig,
     public IServiceTrackerConfig,
     public IServiceSxsConfig,
-    public IServicePartitionConfig
+    public IServicePartitionConfig,
+    public IServiceConfigData
 {
     /* The object's own IUnknown, only handed out when aggregated */
     class CInner : public IUnknown
@@ -108,6 +113,9 @@ public:
     static void operator delete(void *Ptr) { HeapFree(GetProcessHeap(), 0, Ptr); }
 
     static HRESULT Create(_In_opt_ IUnknown *Outer, _In_ REFIID riid, _COM_Outptr_ void **ppv);
+
+    /* IServiceConfigData */
+    STDMETHOD_(void, GetData)(_Out_ SERVICE_CONFIG_DATA *Data);
 
     /* IUnknown */
     STDMETHOD(QueryInterface)(_In_ REFIID riid, _COM_Outptr_ void **ppv);
@@ -206,6 +214,8 @@ CServiceConfig::InternalQueryInterface(
         *ppv = static_cast<IServiceSxsConfig *>(this);
     else if (IsEqualIID(riid, IID_IServicePartitionConfig))
         *ppv = static_cast<IServicePartitionConfig *>(this);
+    else if (IsEqualIID(riid, IID_IServiceConfigData))
+        *ppv = static_cast<IServiceConfigData *>(this);
     else if (IsEqualIID(riid, IID_IMarshal))
         return m_Marshaler->QueryInterface(riid, ppv);
     else
@@ -477,6 +487,21 @@ CServiceConfig::PartitionID(
 
     m_PartitionId = PartitionId;
     return S_OK;
+}
+
+STDMETHODIMP_(void)
+CServiceConfig::GetData(
+    _Out_ SERVICE_CONFIG_DATA *Data)
+{
+    Data->ThreadPool = m_ThreadPool;
+    Data->Transaction = m_Transaction;
+    Data->Synchronization = m_Synchronization;
+    Data->Sxs = m_Sxs;
+    Data->Partition = m_Partition;
+    Data->HasSxsSource = m_SxsName != NULL || m_SxsDirectory != NULL;
+    Data->HasPartitionId = !IsEqualGUID(m_PartitionId, GUID_NULL);
+    Data->HasTipUrl = m_TipUrl != NULL;
+    Data->HasByot = m_Byot != NULL || m_ByotSysTxn != NULL;
 }
 
 extern "C"

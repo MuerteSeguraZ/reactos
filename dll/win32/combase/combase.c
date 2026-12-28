@@ -28,6 +28,9 @@
 #include "winternl.h"
 
 #include "combase_private.h"
+#ifdef __REACTOS__
+#include <reactos/combasecontext.h>
+#endif
 
 #include "wine/debug.h"
 
@@ -439,6 +442,9 @@ static void com_cleanup_tlsdata(void)
         free(cursor);
     }
 
+#ifdef __REACTOS__
+    while (SUCCEEDED(RosPopContext()));
+#endif
     if (tlsdata->context_token)
         IObjContext_Release(tlsdata->context_token);
 
@@ -2402,6 +2408,10 @@ struct thread_context
     IContextCallback IContextCallback_iface;
     IObjContext IObjContext_iface;
     LONG refcount;
+#ifdef __REACTOS__
+    IUnknown *extension;
+    IObjContext *previous;
+#endif
 };
 
 static inline struct thread_context *impl_from_IComThreadingInfo(IComThreadingInfo *iface)
@@ -2445,6 +2455,11 @@ static HRESULT WINAPI thread_context_info_QueryInterface(IComThreadingInfo *ifac
         return S_OK;
     }
 
+#ifdef __REACTOS__
+    if (context->extension)
+        return IUnknown_QueryInterface(context->extension, riid, obj);
+#endif
+
     FIXME("interface not implemented %s\n", debugstr_guid(riid));
     return E_NOINTERFACE;
 }
@@ -2463,6 +2478,10 @@ static ULONG WINAPI thread_context_info_Release(IComThreadingInfo *iface)
        releasing context while refcount is at 0 destroys it. */
     if (!context->refcount)
     {
+#ifdef __REACTOS__
+        if (context->extension)
+            IUnknown_Release(context->extension);
+#endif
         free(context);
         return 0;
     }
@@ -2707,6 +2726,71 @@ HRESULT WINAPI CoGetContextToken(ULONG_PTR *token)
 
     return S_OK;
 }
+
+#ifdef __REACTOS__
+
+static struct thread_context *context_alloc(void)
+{
+    struct thread_context *context = calloc(1, sizeof(*context));
+
+    if (context)
+    {
+        context->IComThreadingInfo_iface.lpVtbl = &thread_context_info_vtbl;
+        context->IContextCallback_iface.lpVtbl = &thread_context_callback_vtbl;
+        context->IObjContext_iface.lpVtbl = &thread_object_context_vtbl;
+    }
+
+    return context;
+}
+
+/* Makes a new context current, for comsvcs service domains */
+HRESULT WINAPI RosPushContext(PFN_CONTEXT_EXTENSION create, void *parameter)
+{
+    struct thread_context *context;
+    struct tlsdata *tlsdata;
+    ULONG_PTR token;
+    HRESULT hr;
+
+    if (FAILED(hr = CoGetContextToken(&token)))
+        return hr;
+
+    if (FAILED(hr = com_get_tlsdata(&tlsdata)))
+        return hr;
+
+    if (!(context = context_alloc()))
+        return E_OUTOFMEMORY;
+
+    hr = create((IUnknown *)&context->IComThreadingInfo_iface, parameter, &context->extension);
+    if (FAILED(hr))
+    {
+        free(context);
+        return hr;
+    }
+
+    context->previous = tlsdata->context_token;
+    tlsdata->context_token = &context->IObjContext_iface;
+    return S_OK;
+}
+
+HRESULT WINAPI RosPopContext(void)
+{
+    struct tlsdata *tlsdata;
+    IObjContext *current;
+    HRESULT hr;
+
+    if (FAILED(hr = com_get_tlsdata(&tlsdata)))
+        return hr;
+
+    current = tlsdata->context_token;
+    if (!current || !impl_from_IObjContext(current)->previous)
+        return CONTEXT_E_NOCONTEXT;
+
+    tlsdata->context_token = impl_from_IObjContext(current)->previous;
+    IObjContext_Release(current);
+    return S_OK;
+}
+
+#endif /* __REACTOS__ */
 
 /***********************************************************************
  *              CoGetCurrentLogicalThreadId    (combase.@)

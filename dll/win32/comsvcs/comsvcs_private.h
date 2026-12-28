@@ -95,6 +95,29 @@ DispCreateManager(
     _Outptr_ PVOID *Object);
 
 /* serviceconfig.cpp */
+#ifdef __cplusplus
+typedef struct _SERVICE_CONFIG_DATA
+{
+    CSC_ThreadPool ThreadPool;
+    CSC_TransactionConfig Transaction;
+    CSC_SynchronizationConfig Synchronization;
+    CSC_SxsConfig Sxs;
+    CSC_PartitionConfig Partition;
+    BOOL HasSxsSource;
+    BOOL HasPartitionId;
+    BOOL HasTipUrl;
+    BOOL HasByot;
+} SERVICE_CONFIG_DATA;
+
+/* Lets us read a CServiceConfig object back */
+extern const GUID IID_IServiceConfigData;
+
+struct IServiceConfigData : public IUnknown
+{
+    STDMETHOD_(void, GetData)(_Out_ SERVICE_CONFIG_DATA *Data) = 0;
+};
+#endif // __cplusplus
+
 _Check_return_
 HRESULT
 SvcCfgCreate(

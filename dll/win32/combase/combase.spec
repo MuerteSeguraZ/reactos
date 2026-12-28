@@ -351,3 +351,5 @@
 @ stdcall WindowsSubstringWithSpecifiedLength(ptr long long ptr)
 @ stdcall WindowsTrimStringEnd(ptr ptr ptr)
 @ stdcall WindowsTrimStringStart(ptr ptr ptr)
+@ stdcall RosPopContext()
+@ stdcall RosPushContext(ptr ptr)
