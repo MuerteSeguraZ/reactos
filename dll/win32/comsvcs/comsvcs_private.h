@@ -116,6 +116,20 @@ struct IServiceConfigData : public IUnknown
 {
     STDMETHOD_(void, GetData)(_Out_ SERVICE_CONFIG_DATA *Data) = 0;
 };
+
+/* context.cpp */
+HRESULT SvcContextCheckServices(
+    _In_ const SERVICE_CONFIG_DATA *Config);
+
+HRESULT SvcContextGetActivityId(
+    _In_ CSC_SynchronizationConfig Synchronization,
+    _Out_ GUID *ActivityId);
+
+HRESULT SvcContextPush(
+    _In_ REFGUID ContextId,
+    _In_ REFGUID ActivityId);
+
+void SvcContextPop(void);
 #endif // __cplusplus
 
 _Check_return_

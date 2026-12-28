@@ -305,7 +305,7 @@ static void test_configs(void)
         config = new_config();
         set_config(config, IServiceTransactionConfig, kTx, ConfigureTransaction((CSC_TransactionConfig)i));
         hr = pEnter(config);
-        if (hr == (HRESULT)0x8004E00F)
+        if (hr == (HRESULT)0x8004D01B)
         {
             skip("No transaction manager\n");
         }

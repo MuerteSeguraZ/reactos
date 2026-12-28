@@ -9,6 +9,12 @@
 #include <objbase.h>
 #include <reactos/combasecontext.h>
 
+struct CONTEXT_PARAMS
+{
+    GUID ContextId; /* GUID_NULL picks a new one */
+    GUID ActivityId;
+};
+
 class CServiceContext final :
     public IObjectContext,
     public IObjectContextInfo,
@@ -41,7 +47,7 @@ public:
 
     static HRESULT CALLBACK Create(_In_ IUnknown *Outer, _In_ PVOID Parameter, _Outptr_ IUnknown **Extension);
 
-    CServiceContext(_In_ IUnknown *Outer, _In_ REFGUID ActivityId);
+    CServiceContext(_In_ IUnknown *Outer, _In_ const CONTEXT_PARAMS *Params);
     ~CServiceContext() { InterlockedDecrement(&g_ObjectCount); }
 
     /* IUnknown */
@@ -74,12 +80,13 @@ public:
 
 CServiceContext::CServiceContext(
     _In_ IUnknown *Outer,
-    _In_ REFGUID ActivityId)
+    _In_ const CONTEXT_PARAMS *Params)
 {
     m_Inner.m_This = this;
     m_Outer = Outer;
     m_RefCount = 1;
-    m_ActivityId = ActivityId;
+    m_ContextId = Params->ContextId;
+    m_ActivityId = Params->ActivityId;
     InterlockedIncrement(&g_ObjectCount);
 }
 
@@ -127,15 +134,18 @@ CServiceContext::Create(
     CServiceContext *This;
     HRESULT hr;
 
-    This = new CServiceContext(Outer, *(const GUID *)Parameter);
+    This = new CServiceContext(Outer, (const CONTEXT_PARAMS *)Parameter);
     if (This == NULL)
         return E_OUTOFMEMORY;
 
-    hr = CoCreateGuid(&This->m_ContextId);
-    if (FAILED(hr))
+    if (IsEqualGUID(This->m_ContextId, GUID_NULL))
     {
-        delete This;
-        return hr;
+        hr = CoCreateGuid(&This->m_ContextId);
+        if (FAILED(hr))
+        {
+            delete This;
+            return hr;
+        }
     }
 
     *Extension = &This->m_Inner;
@@ -229,15 +239,10 @@ CServiceContext::GetMyTransactionVote(
     return Vote ? CONTEXT_E_NOTRANSACTION : E_INVALIDARG;
 }
 
-static
 HRESULT
-check_config(
+SvcContextCheckServices(
     _In_ const SERVICE_CONFIG_DATA *Config)
 {
-    /* A domain can't switch the caller's apartment */
-    if (Config->ThreadPool == CSC_STAThreadPool || Config->ThreadPool == CSC_MTAThreadPool)
-        return E_INVALIDARG;
-
     if (Config->Sxs == CSC_NewSxs && !Config->HasSxsSource)
         return CO_E_SXS_CONFIG;
 
@@ -249,14 +254,13 @@ check_config(
 
     /* We have no transaction manager */
     if (Config->Transaction >= CSC_CreateTransactionIfNecessary || Config->HasByot)
-        return CONTEXT_E_TMNOTAVAILABLE;
+        return XACT_E_TMNOTAVAILABLE;
 
     return S_OK;
 }
 
-static
 HRESULT
-get_activity_id(
+SvcContextGetActivityId(
     _In_ CSC_SynchronizationConfig Synchronization,
     _Out_ GUID *ActivityId)
 {
@@ -277,6 +281,22 @@ get_activity_id(
         return S_OK;
 
     return CoCreateGuid(ActivityId);
+}
+
+HRESULT
+SvcContextPush(
+    _In_ REFGUID ContextId,
+    _In_ REFGUID ActivityId)
+{
+    CONTEXT_PARAMS Params = { ContextId, ActivityId };
+
+    return RosPushContext(CServiceContext::Create, &Params);
+}
+
+void
+SvcContextPop(void)
+{
+    RosPopContext();
 }
 
 /**
@@ -310,15 +330,19 @@ CoEnterServiceDomain(
     ConfigData->GetData(&Config);
     ConfigData->Release();
 
-    hr = check_config(&Config);
+    /* A domain can't switch the caller's apartment */
+    if (Config.ThreadPool == CSC_STAThreadPool || Config.ThreadPool == CSC_MTAThreadPool)
+        return E_INVALIDARG;
+
+    hr = SvcContextCheckServices(&Config);
     if (FAILED(hr))
         return hr;
 
-    hr = get_activity_id(Config.Synchronization, &ActivityId);
+    hr = SvcContextGetActivityId(Config.Synchronization, &ActivityId);
     if (FAILED(hr))
         return hr;
 
-    return RosPushContext(CServiceContext::Create, &ActivityId);
+    return SvcContextPush(GUID_NULL, ActivityId);
 }
 
 /**

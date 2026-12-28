@@ -1,6 +1,7 @@
 spec2def(comsvcs.dll comsvcs.spec)
 
 list(APPEND SOURCE
+    svcactivity.cpp
     context.cpp
     dispenser.c
     main.c

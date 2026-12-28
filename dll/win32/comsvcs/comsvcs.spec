@@ -1,3 +1,4 @@
+@ stdcall CoCreateActivity(ptr ptr ptr)
 @ stdcall CoEnterServiceDomain(ptr)
 @ stdcall CoLeaveServiceDomain(ptr)
 @ stdcall -private DllCanUnloadNow()
