@@ -922,9 +922,400 @@ static void test_errors(ICOMAdminCatalog2 *cat)
     test_hr(hr, E_INVALIDARG);
 }
 
+static ICatalogObject *get_object(ICatalogCollection *coll, LONG index)
+{
+    IDispatch *disp = NULL;
+    ICatalogObject *obj = NULL;
+
+    if (SUCCEEDED(coll->get_Item(index, &disp)) && disp != NULL)
+    {
+        disp->QueryInterface(kIidObject, (void **)&obj);
+        disp->Release();
+    }
+
+    return obj;
+}
+
+static ICatalogObject *add_object(ICatalogCollection *coll)
+{
+    IDispatch *disp = NULL;
+    ICatalogObject *obj = NULL;
+    HRESULT hr = coll->Add(&disp);
+
+    test_hr(hr, S_OK);
+    if (SUCCEEDED(hr) && disp != NULL)
+    {
+        disp->QueryInterface(kIidObject, (void **)&obj);
+        disp->Release();
+    }
+
+    return obj;
+}
+
+static HRESULT put_variant(ICatalogObject *obj, const WCHAR *prop, VARIANT value)
+{
+    BSTR name = SysAllocString(prop);
+    HRESULT hr = obj->put_Value(name, value);
+
+    SysFreeString(name);
+    return hr;
+}
+
+static HRESULT put_string(ICatalogObject *obj, const WCHAR *prop, const WCHAR *string)
+{
+    VARIANT value;
+    HRESULT hr;
+
+    V_VT(&value) = VT_BSTR;
+    V_BSTR(&value) = SysAllocString(string);
+    hr = put_variant(obj, prop, value);
+    VariantClear(&value);
+    return hr;
+}
+
+static HRESULT put_long(ICatalogObject *obj, const WCHAR *prop, LONG number)
+{
+    VARIANT value;
+
+    V_VT(&value) = VT_I4;
+    V_I4(&value) = number;
+    return put_variant(obj, prop, value);
+}
+
+static void check_value(ICatalogObject *obj, const WCHAR *prop, VARTYPE vt, const WCHAR *expected)
+{
+    BSTR name = SysAllocString(prop);
+    VARIANT value, string;
+    HRESULT hr;
+
+    VariantInit(&value);
+    VariantInit(&string);
+    hr = obj->get_Value(name, &value);
+    SysFreeString(name);
+    ok(hr == S_OK, "%ls: get_Value hr = 0x%08lx\n", prop, (unsigned long)hr);
+    if (SUCCEEDED(hr))
+    {
+        ok(V_VT(&value) == vt, "%ls: vt = %d\n", prop, V_VT(&value));
+        if (SUCCEEDED(VariantChangeType(&string, &value, VARIANT_ALPHABOOL, VT_BSTR)))
+            ok(lstrcmpW(V_BSTR(&string), expected) == 0, "%ls = %ls, expected %ls\n", prop, V_BSTR(&string), expected);
+    }
+    VariantClear(&value);
+    VariantClear(&string);
+}
+
+static HRESULT save(ICatalogCollection *coll, LONG expected_changes)
+{
+    LONG changes = -99;
+    HRESULT hr = coll->SaveChanges(&changes);
+
+    ok(changes == expected_changes, "changes = %ld, expected %ld\n", changes, expected_changes);
+    return hr;
+}
+
+static LONG find_key(ICatalogCollection *coll, const WCHAR *key)
+{
+    LONG count = 0, i;
+
+    coll->get_Count(&count);
+    for (i = 0; i < count; i++)
+    {
+        ICatalogObject *obj = get_object(coll, i);
+        VARIANT value;
+        BOOL found;
+
+        if (obj == NULL)
+            continue;
+
+        VariantInit(&value);
+        obj->get_Key(&value);
+        found = V_VT(&value) == VT_BSTR && lstrcmpiW(V_BSTR(&value), key) == 0;
+        VariantClear(&value);
+        obj->Release();
+        if (found)
+            return i;
+    }
+
+    return -1;
+}
+
+static void test_values(ICatalogObject *obj)
+{
+    VARIANT_BOOL flag = 0;
+    VARIANT value;
+    BSTR name;
+
+    check_value(obj, L"Name", VT_BSTR, L"New Application");
+    check_value(obj, L"Authentication", VT_I4, L"4");
+    check_value(obj, L"Activation", VT_I4, L"1");
+    check_value(obj, L"Changeable", VT_BOOL, L"True");
+    check_value(obj, L"SRPTrustLevel", VT_BSTR, L"262144");
+
+    test_hr(put_string(obj, L"NoSuchProperty", L"x"), E_INVALIDARG);
+    test_hr(put_string(obj, L"name", L"x"), E_INVALIDARG);
+    test_hr(put_string(obj, L"Name", L""), E_INVALIDARG);
+    test_hr(put_long(obj, L"Name", 5), E_INVALIDARG);
+    test_hr(put_string(obj, L"Name", L"  x\t"), S_OK);
+    check_value(obj, L"Name", VT_BSTR, L"x");
+    test_hr(put_string(obj, L"Description", L"  x  "), S_OK);
+    check_value(obj, L"Description", VT_BSTR, L"  x  ");
+    test_hr(put_string(obj, L"ID", L"11111111-2222-3333-4444-555555555555"), E_INVALIDARG);
+    test_hr(put_long(obj, L"IsSystem", 0), E_INVALIDARG);
+    test_hr(put_long(obj, L"ShutdownAfter", 1440), S_OK);
+    test_hr(put_long(obj, L"ShutdownAfter", 1441), E_INVALIDARG);
+    test_hr(put_string(obj, L"ShutdownAfter", L"12"), S_OK);
+    check_value(obj, L"ShutdownAfter", VT_I4, L"12");
+    test_hr(put_long(obj, L"AuthenticationCapability", 4962), S_OK);
+    test_hr(put_long(obj, L"AuthenticationCapability", 1), E_INVALIDARG);
+    test_hr(put_string(obj, L"Activation", L"Inproc"), S_OK);
+    check_value(obj, L"Activation", VT_I4, L"0");
+    test_hr(put_string(obj, L"RunForever", L"Y"), S_OK);
+    check_value(obj, L"RunForever", VT_BOOL, L"True");
+    test_hr(put_string(obj, L"RunForever", L"True"), E_INVALIDARG);
+    test_hr(put_string(obj, L"ApplicationDirectory", L"."), S_OK);
+    test_hr(put_string(obj, L"ApplicationDirectory", L"x"), HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND));
+    test_hr(put_string(obj, L"ApplicationDirectory", L"  "), HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND));
+    check_value(obj, L"ApplicationDirectory", VT_BSTR, L".");
+    test_hr(put_string(obj, L"ApplicationDirectory", L""), S_OK);
+    test_hr(put_string(obj, L"Password", L"x"), S_OK);
+
+    name = SysAllocString(L"Password");
+    VariantInit(&value);
+    test_hr(obj->get_Value(name, &value), E_INVALIDARG);
+    test_hr(obj->IsPropertyWriteOnly(name, &flag), S_OK);
+    ok(flag == VARIANT_TRUE, "Password write only = %d\n", (int)flag);
+    SysFreeString(name);
+
+    test_hr(obj->put_Value(NULL, value), E_INVALIDARG);
+    test_hr(obj->get_Value(NULL, &value), E_INVALIDARG);
+    test_hr(obj->get_Valid(NULL), E_INVALIDARG);
+}
+
+static void test_roles(ICatalogCollection *apps, const WCHAR *appKey)
+{
+    ICatalogCollection *roles;
+    ICatalogObject *obj, *dup;
+    BSTR name;
+    VARIANT_BOOL flag = 0;
+    LONG count = -1;
+    HRESULT hr;
+
+    roles = get_related(apps, L"Roles", appKey, &hr);
+    test_hr(hr, S_OK);
+    if (roles == NULL)
+        return;
+
+    obj = add_object(roles);
+    if (obj != NULL)
+    {
+        check_value(obj, L"Name", VT_BSTR, L"New Role");
+        test_hr(put_string(obj, L"Name", L"RosRole"), S_OK);
+        test_hr(save(roles, 1), S_OK);
+        obj->Release();
+    }
+
+    test_hr(roles->Populate(), S_OK);
+    obj = get_object(roles, 0);
+    if (obj != NULL)
+    {
+        name = SysAllocString(L"Name");
+        test_hr(obj->IsPropertyReadOnly(name, &flag), S_OK);
+        ok(flag == VARIANT_TRUE, "stored role Name read only = %d\n", (int)flag);
+        SysFreeString(name);
+        test_hr(put_string(obj, L"Name", L"Other"), E_INVALIDARG);
+        obj->Release();
+    }
+
+    /* A failing object stops the whole save */
+    obj = add_object(roles);
+    dup = add_object(roles);
+    if (obj != NULL && dup != NULL)
+    {
+        put_string(obj, L"Name", L"Good");
+        put_string(dup, L"Name", L"rosrole");
+        test_hr(save(roles, 2), COMADMIN_E_ROLEEXISTS);
+        test_hr(save(roles, 0), S_OK);
+        test_hr(roles->Populate(), S_OK);
+        roles->get_Count(&count);
+        ok(count == 1, "role count = %ld\n", count);
+    }
+    if (obj != NULL)
+        obj->Release();
+    if (dup != NULL)
+        dup->Release();
+    roles->Release();
+
+    roles = get_related(apps, L"Roles", L"{00000000-0000-0000-0000-000000000000}", &hr);
+    if (roles != NULL)
+    {
+        obj = add_object(roles);
+        if (obj != NULL)
+        {
+            test_hr(save(roles, 1), COMADMIN_E_OBJECT_PARENT_MISSING);
+            obj->Release();
+        }
+        roles->Release();
+    }
+}
+
+static void test_writes(ICOMAdminCatalog2 *cat)
+{
+    ICatalogCollection *apps, *other;
+    ICatalogObject *obj;
+    WCHAR key[39] = L"";
+    VARIANT value;
+    LONG count = -1, index;
+    HRESULT hr;
+
+    apps = get_collection(cat, L"Applications");
+    if (apps == NULL)
+        return;
+
+    test_hr(apps->Add(NULL), E_INVALIDARG);
+    test_hr(apps->SaveChanges(NULL), E_INVALIDARG);
+    test_hr(apps->Remove(0), E_INVALIDARG);
+    test_hr(apps->Populate(), S_OK);
+
+    obj = add_object(apps);
+    if (obj == NULL)
+    {
+        apps->Release();
+        return;
+    }
+    apps->get_Count(&count);
+    test_hr(apps->Remove(count - 1), S_FALSE);
+    test_hr(save(apps, 0), S_OK);
+    VariantInit(&value);
+    obj->Release();
+
+    obj = add_object(apps);
+    if (obj == NULL)
+    {
+        apps->Release();
+        return;
+    }
+    test_values(obj);
+    put_string(obj, L"Name", L"RosApiTestApp");
+    if (SUCCEEDED(obj->get_Key(&value)) && V_VT(&value) == VT_BSTR)
+        lstrcpynW(key, V_BSTR(&value), ARRAYSIZE(key));
+    VariantClear(&value);
+
+    hr = save(apps, 1);
+    obj->Release();
+    if (FAILED(hr))
+    {
+        skip("can't write the catalog (0x%08lx), run elevated\n", (unsigned long)hr);
+        apps->Release();
+        return;
+    }
+
+    test_roles(apps, key);
+
+    test_hr(apps->Populate(), S_OK);
+    index = find_key(apps, key);
+    ok(index >= 0, "saved application not found\n");
+    obj = get_object(apps, index);
+    if (obj != NULL)
+    {
+        put_long(obj, L"Deleteable", 0);
+        test_hr(save(apps, 1), S_OK);
+        test_hr(apps->Remove(index), S_OK);
+        test_hr(save(apps, 1), COMADMIN_E_NOTDELETEABLE);
+        test_hr(apps->Populate(), S_OK);
+        obj->Release();
+    }
+
+    index = find_key(apps, key);
+    obj = get_object(apps, index);
+    if (obj != NULL)
+    {
+        put_long(obj, L"Deleteable", 1);
+        put_long(obj, L"Changeable", 0);
+        test_hr(save(apps, 1), S_OK);
+        put_string(obj, L"Description", L"locked");
+        test_hr(save(apps, 1), COMADMIN_E_NOTCHANGEABLE);
+        check_value(obj, L"Description", VT_BSTR, L"locked");
+        put_long(obj, L"Changeable", 1);
+        test_hr(save(apps, 1), S_OK);
+
+        test_hr(apps->Remove(index), S_OK);
+        VariantInit(&value);
+        test_hr(obj->put_Value(NULL, value), E_INVALIDARG);
+        test_hr(put_string(obj, L"Description", L"gone"), E_NOTIMPL);
+        other = get_collection(cat, L"Applications");
+        if (other != NULL)
+        {
+            test_hr(other->Populate(), S_OK);
+            ok(find_key(other, key) >= 0, "removal visible before SaveChanges\n");
+            other->Release();
+        }
+        test_hr(save(apps, 1), S_OK);
+        test_hr(apps->Populate(), S_OK);
+        ok(find_key(apps, key) < 0, "application still listed\n");
+        obj->Release();
+    }
+
+    apps->Release();
+}
+
+/* Gives the item tests something to walk on an empty catalog */
+static BOOL add_fixture(ICOMAdminCatalog2 *cat, const WCHAR *name, WCHAR *key)
+{
+    ICatalogCollection *apps = get_collection(cat, L"Applications");
+    ICatalogObject *obj;
+    VARIANT value;
+    LONG changes = 0;
+    BOOL ret = FALSE;
+
+    key[0] = L'\0';
+    if (apps == NULL)
+        return FALSE;
+
+    obj = add_object(apps);
+    if (obj != NULL)
+    {
+        put_string(obj, L"Name", name);
+        VariantInit(&value);
+        if (SUCCEEDED(apps->SaveChanges(&changes)) && SUCCEEDED(obj->get_Key(&value)) && V_VT(&value) == VT_BSTR)
+        {
+            lstrcpynW(key, V_BSTR(&value), 39);
+            ret = TRUE;
+        }
+        VariantClear(&value);
+        obj->Release();
+    }
+
+    apps->Release();
+    return ret;
+}
+
+static void remove_fixture(ICOMAdminCatalog2 *cat, const WCHAR *key)
+{
+    ICatalogCollection *apps;
+    LONG index;
+
+    if (key[0] == L'\0')
+        return;
+
+    apps = get_collection(cat, L"Applications");
+    if (apps == NULL)
+        return;
+
+    test_hr(apps->Populate(), S_OK);
+    index = find_key(apps, key);
+    ok(index >= 0, "fixture %ls not found\n", key);
+    if (index >= 0)
+    {
+        test_hr(apps->Remove(index), S_OK);
+        test_hr(save(apps, 1), S_OK);
+    }
+
+    apps->Release();
+}
+
 START_TEST(comadmin)
 {
     ICOMAdminCatalog2 *cat = NULL;
+    WCHAR first[39] = L"", second[39] = L"";
     HRESULT hr;
 
     hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
@@ -943,7 +1334,12 @@ START_TEST(comadmin)
 
     test_catalog_dispatch(cat);
     test_versions(cat);
+    if (!add_fixture(cat, L"RosApiTestFixture1", first) || !add_fixture(cat, L"RosApiTestFixture2", second))
+        trace("can't add applications, run elevated\n");
     test_applications(cat);
+    remove_fixture(cat, first);
+    remove_fixture(cat, second);
+    test_writes(cat);
     test_connect(cat);
     test_errors(cat);
 

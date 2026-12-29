@@ -14,8 +14,10 @@ typedef struct _COMADMIN_COLLECTION
     COMADMIN_COLLECTION_TYPE Type;
     PWSTR Name;
     PWSTR Path;
-    PWSTR *Keys;
+    ICatalogObject **Items;
     ULONG Count;
+    ICatalogObject **Removed;
+    ULONG RemovedCount;
 } COMADMIN_COLLECTION, *PCOMADMIN_COLLECTION;
 
 typedef struct _COMADMIN_ENUM
@@ -44,29 +46,61 @@ impl_from_IEnumVARIANT(
 
 static
 HRESULT
-CollectionCreateItem(
+CollectionGetObject(
     _In_ PCOMADMIN_COLLECTION This,
     _In_ ULONG Index,
     _Outptr_ IDispatch **Item)
 {
-    ICatalogObject *Object;
-    PWSTR Path;
-    HRESULT hr;
+    return ICatalogObject_QueryInterface(This->Items[Index], &IID_IDispatch, (PVOID *)Item);
+}
 
-    *Item = NULL;
+static
+VOID
+CollectionFreeObjects(
+    _In_opt_ ICatalogObject **Objects,
+    _In_ ULONG Count)
+{
+    ULONG i;
 
-    Path = StoreJoinPath(This->Path, This->Keys[Index]);
-    if (Path == NULL)
+    if (Objects == NULL)
+        return;
+
+    for (i = 0; i < Count; i++)
+        ICatalogObject_Release(Objects[i]);
+
+    HeapFree(GetProcessHeap(), 0, Objects);
+}
+
+/* Takes over the caller's reference on success */
+static
+HRESULT
+CollectionAppend(
+    _Inout_ ICatalogObject ***Array,
+    _Inout_ PULONG Count,
+    _In_ ICatalogObject *Object)
+{
+    ICatalogObject **New;
+    SIZE_T Size = (*Count + 1) * sizeof(*New);
+
+    if (*Array == NULL)
+        New = HeapAlloc(GetProcessHeap(), 0, Size);
+    else
+        New = HeapReAlloc(GetProcessHeap(), 0, *Array, Size);
+
+    if (New == NULL)
         return E_OUTOFMEMORY;
 
-    hr = ComAdminCreateObject(This->Type, This->Keys[Index], Path, &Object);
-    HeapFree(GetProcessHeap(), 0, Path);
-    if (FAILED(hr))
-        return hr;
+    New[(*Count)++] = Object;
+    *Array = New;
+    return S_OK;
+}
 
-    hr = ICatalogObject_QueryInterface(Object, &IID_IDispatch, (PVOID *)Item);
-    ICatalogObject_Release(Object);
-    return hr;
+static
+BOOL
+CollectionIsWritable(
+    _In_ PCOMADMIN_COLLECTION This)
+{
+    return This->Type == CollectionApplications || This->Type == CollectionRoles;
 }
 
 /* IEnumVARIANT */
@@ -142,7 +176,7 @@ enum_Next(
 
     while (Fetched < celt && This->Index < This->Collection->Count)
     {
-        hr = CollectionCreateItem(This->Collection, This->Index, &Item);
+        hr = CollectionGetObject(This->Collection, This->Index, &Item);
         if (FAILED(hr))
             break;
 
@@ -308,7 +342,8 @@ collection_Release(
 
     if (RefCount == 0)
     {
-        StoreFreeKeys(This->Keys, This->Count);
+        CollectionFreeObjects(This->Items, This->Count);
+        CollectionFreeObjects(This->Removed, This->RemovedCount);
         HeapFree(GetProcessHeap(), 0, This->Name);
         HeapFree(GetProcessHeap(), 0, This->Path);
         HeapFree(GetProcessHeap(), 0, This);
@@ -418,7 +453,7 @@ collection_get_Item(
     if (lIndex < 0 || (ULONG)lIndex >= This->Count)
         return E_INVALIDARG;
 
-    return CollectionCreateItem(This, lIndex, ppCatalogObject);
+    return CollectionGetObject(This, lIndex, ppCatalogObject);
 }
 
 static
@@ -444,7 +479,38 @@ collection_Remove(
     _In_ ICatalogCollection *iface,
     _In_ LONG lIndex)
 {
-    return E_NOTIMPL;
+    PCOMADMIN_COLLECTION This = impl_from_ICatalogCollection(iface);
+    ICatalogObject *Object;
+    HRESULT hr = S_OK;
+
+    if (lIndex < 0 || (ULONG)lIndex >= This->Count)
+        return E_INVALIDARG;
+
+    /* FIXME: component removal isn't measured yet */
+    if (!CollectionIsWritable(This))
+        return E_NOTIMPL;
+
+    Object = This->Items[lIndex];
+    if (ComAdminObjectIsSaved(Object))
+    {
+        hr = CollectionAppend(&This->Removed, &This->RemovedCount, Object);
+        if (FAILED(hr))
+            return hr;
+
+        ComAdminObjectMarkRemoved(Object);
+    }
+    else
+    {
+        /* Never saved, there is nothing to delete later */
+        ComAdminObjectMarkRemoved(Object);
+        ICatalogObject_Release(Object);
+        hr = S_FALSE;
+    }
+
+    This->Count--;
+    MoveMemory(&This->Items[lIndex], &This->Items[lIndex + 1],
+               (This->Count - lIndex) * sizeof(*This->Items));
+    return hr;
 }
 
 static
@@ -454,7 +520,31 @@ collection_Add(
     _In_ ICatalogCollection *iface,
     _Outptr_ IDispatch **ppCatalogObject)
 {
-    return E_NOTIMPL;
+    PCOMADMIN_COLLECTION This = impl_from_ICatalogCollection(iface);
+    ICatalogObject *Object;
+    HRESULT hr;
+
+    if (ppCatalogObject == NULL)
+        return E_INVALIDARG;
+
+    *ppCatalogObject = NULL;
+
+    /* FIXME: components are added through InstallComponent */
+    if (!CollectionIsWritable(This))
+        return E_NOTIMPL;
+
+    hr = ComAdminCreateObject(This->Type, This->Path, NULL, &Object);
+    if (FAILED(hr))
+        return hr;
+
+    hr = CollectionAppend(&This->Items, &This->Count, Object);
+    if (FAILED(hr))
+    {
+        ICatalogObject_Release(Object);
+        return hr;
+    }
+
+    return CollectionGetObject(This, This->Count - 1, ppCatalogObject);
 }
 
 static
@@ -464,20 +554,46 @@ collection_Populate(
     _In_ ICatalogCollection *iface)
 {
     PCOMADMIN_COLLECTION This = impl_from_ICatalogCollection(iface);
+    ICatalogObject **Items = NULL;
+    ICatalogObject *Object;
     PWSTR *Keys = NULL;
-    ULONG Count = 0;
+    ULONG KeyCount = 0, Count = 0, i;
     HRESULT hr;
 
     if (This->Type != CollectionRoot)
     {
-        hr = StoreEnumSubKeys(This->Path, &Keys, &Count);
+        hr = StoreEnumSubKeys(This->Path, &Keys, &KeyCount);
         if (FAILED(hr))
             return hr;
+
+        for (i = 0; i < KeyCount; i++)
+        {
+            hr = ComAdminCreateObject(This->Type, This->Path, Keys[i], &Object);
+            if (SUCCEEDED(hr))
+            {
+                hr = CollectionAppend(&Items, &Count, Object);
+                if (FAILED(hr))
+                    ICatalogObject_Release(Object);
+            }
+
+            if (FAILED(hr))
+            {
+                CollectionFreeObjects(Items, Count);
+                StoreFreeKeys(Keys, KeyCount);
+                return hr;
+            }
+        }
+
+        StoreFreeKeys(Keys, KeyCount);
     }
 
-    StoreFreeKeys(This->Keys, This->Count);
-    This->Keys = Keys;
+    /* Pending changes are dropped */
+    CollectionFreeObjects(This->Items, This->Count);
+    CollectionFreeObjects(This->Removed, This->RemovedCount);
+    This->Items = Items;
     This->Count = Count;
+    This->Removed = NULL;
+    This->RemovedCount = 0;
     return S_OK;
 }
 
@@ -488,11 +604,48 @@ collection_SaveChanges(
     _In_ ICatalogCollection *iface,
     _Out_ LONG *pcChanges)
 {
-    if (pcChanges == NULL)
-        return E_POINTER;
+    PCOMADMIN_COLLECTION This = impl_from_ICatalogCollection(iface);
+    ULONG Changes = This->RemovedCount, i;
+    HRESULT hr = S_OK;
 
-    *pcChanges = 0;
-    return S_OK;
+    if (pcChanges == NULL)
+        return E_INVALIDARG;
+
+    for (i = 0; i < This->Count; i++)
+    {
+        if (ComAdminObjectIsDirty(This->Items[i]))
+            Changes++;
+    }
+
+    /* Check everything first, nothing is written if one object fails */
+    for (i = 0; i < This->RemovedCount && SUCCEEDED(hr); i++)
+        hr = ComAdminObjectCheckRemove(This->Removed[i]);
+
+    for (i = 0; i < This->Count && SUCCEEDED(hr); i++)
+    {
+        if (ComAdminObjectIsDirty(This->Items[i]))
+            hr = ComAdminObjectCheckWrite(This->Items[i], This->Items, This->Count);
+    }
+
+    for (i = 0; i < This->RemovedCount && SUCCEEDED(hr); i++)
+        hr = ComAdminObjectDelete(This->Removed[i]);
+
+    for (i = 0; i < This->Count && SUCCEEDED(hr); i++)
+    {
+        if (ComAdminObjectIsDirty(This->Items[i]))
+            hr = ComAdminObjectWrite(This->Items[i]);
+    }
+
+    /* A failed save discards the pending state too */
+    for (i = 0; i < This->Count; i++)
+        ComAdminObjectClearDirty(This->Items[i]);
+
+    CollectionFreeObjects(This->Removed, This->RemovedCount);
+    This->Removed = NULL;
+    This->RemovedCount = 0;
+
+    *pcChanges = Changes;
+    return hr;
 }
 
 static
@@ -612,10 +765,12 @@ collection_get_AddEnabled(
     _In_ ICatalogCollection *iface,
     _Out_ VARIANT_BOOL *pVarBool)
 {
+    PCOMADMIN_COLLECTION This = impl_from_ICatalogCollection(iface);
+
     if (pVarBool == NULL)
         return E_POINTER;
 
-    *pVarBool = VARIANT_FALSE;
+    *pVarBool = CollectionIsWritable(This) ? VARIANT_TRUE : VARIANT_FALSE;
     return S_OK;
 }
 
@@ -626,10 +781,12 @@ collection_get_RemoveEnabled(
     _In_ ICatalogCollection *iface,
     _Out_ VARIANT_BOOL *pVarBool)
 {
+    PCOMADMIN_COLLECTION This = impl_from_ICatalogCollection(iface);
+
     if (pVarBool == NULL)
         return E_POINTER;
 
-    *pVarBool = VARIANT_FALSE;
+    *pVarBool = CollectionIsWritable(This) ? VARIANT_TRUE : VARIANT_FALSE;
     return S_OK;
 }
 

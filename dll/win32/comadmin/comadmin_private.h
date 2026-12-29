@@ -9,6 +9,7 @@
 #define _COMADMIN_PRIVATE_H
 
 #include <stdarg.h>
+#include <wchar.h>
 
 #define WIN32_NO_STATUS
 #define COBJMACROS
@@ -38,6 +39,31 @@ typedef enum _COMADMIN_COLLECTION_TYPE
     CollectionComponents,
     CollectionRoles
 } COMADMIN_COLLECTION_TYPE;
+
+typedef enum _COMADMIN_PROPERTY_KIND
+{
+    PropString,
+    PropName,
+    PropId,
+    PropBool,
+    PropInt,
+    PropMask,
+    PropActivation,
+    PropPassword,
+    PropDirectory,
+    PropReadOnly
+} COMADMIN_PROPERTY_KIND;
+
+typedef struct _COMADMIN_PROPERTY
+{
+    PCWSTR Name;
+    COMADMIN_PROPERTY_KIND Kind;
+    VARTYPE VarType;
+    PCWSTR String;      /* Default of a string property */
+    LONG Number;        /* Default of the others */
+    LONG Minimum;
+    LONG Maximum;       /* Allowed bits for PropMask */
+} COMADMIN_PROPERTY;
 
 extern HINSTANCE g_hInstance;
 extern LONG g_ObjectCount;
@@ -111,6 +137,28 @@ StoreReadValue(
     _In_ PCWSTR ValueName,
     _Out_ VARIANT *Value);
 
+_Check_return_
+BOOL
+StoreKeyExists(
+    _In_ PCWSTR Path);
+
+_Check_return_
+BOOL
+StoreParentExists(
+    _In_ PCWSTR Path);
+
+_Check_return_
+HRESULT
+StoreWriteValue(
+    _In_ PCWSTR Path,
+    _In_ PCWSTR ValueName,
+    _In_ const VARIANT *Value);
+
+_Check_return_
+HRESULT
+StoreDeleteKey(
+    _In_ PCWSTR Path);
+
 /* collection.c */
 _Check_return_
 HRESULT
@@ -131,8 +179,68 @@ _Check_return_
 HRESULT
 ComAdminCreateObject(
     _In_ COMADMIN_COLLECTION_TYPE Type,
-    _In_ PCWSTR Key,
-    _In_ PCWSTR Path,
+    _In_ PCWSTR CollectionPath,
+    _In_opt_ PCWSTR Key,
     _Outptr_ ICatalogObject **Object);
+
+_Check_return_
+BOOL
+ComAdminObjectIsDirty(
+    _In_ ICatalogObject *Object);
+
+_Check_return_
+BOOL
+ComAdminObjectIsSaved(
+    _In_ ICatalogObject *Object);
+
+VOID
+ComAdminObjectClearDirty(
+    _In_ ICatalogObject *Object);
+
+VOID
+ComAdminObjectMarkRemoved(
+    _In_ ICatalogObject *Object);
+
+_Check_return_
+HRESULT
+ComAdminObjectCheckRemove(
+    _In_ ICatalogObject *Object);
+
+_Check_return_
+HRESULT
+ComAdminObjectCheckWrite(
+    _In_ ICatalogObject *Object,
+    _In_reads_(Count) ICatalogObject **Siblings,
+    _In_ ULONG Count);
+
+_Check_return_
+HRESULT
+ComAdminObjectWrite(
+    _In_ ICatalogObject *Object);
+
+_Check_return_
+HRESULT
+ComAdminObjectDelete(
+    _In_ ICatalogObject *Object);
+
+/* props.c */
+_Ret_maybenull_
+const COMADMIN_PROPERTY *
+ComAdminGetProperties(
+    _In_ COMADMIN_COLLECTION_TYPE Type,
+    _Out_ PULONG Count);
+
+_Check_return_
+HRESULT
+ComAdminDefaultValue(
+    _In_ const COMADMIN_PROPERTY *Property,
+    _Out_ VARIANT *Value);
+
+_Check_return_
+HRESULT
+ComAdminConvertValue(
+    _In_ const COMADMIN_PROPERTY *Property,
+    _In_ const VARIANT *Source,
+    _Out_ VARIANT *Result);
 
 #endif // _COMADMIN_PRIVATE_H

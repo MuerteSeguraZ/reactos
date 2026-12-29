@@ -6,6 +6,7 @@
  */
 
 #include "comadmin_private.h"
+#include <shlwapi.h>
 
 PWSTR
 StoreDuplicateString(
@@ -203,4 +204,94 @@ Cleanup:
         HeapFree(GetProcessHeap(), 0, Buffer);
     RegCloseKey(hKey);
     return hr;
+}
+
+BOOL
+StoreKeyExists(
+    _In_ PCWSTR Path)
+{
+    HKEY hKey;
+
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, Path, 0, KEY_READ, &hKey) != ERROR_SUCCESS)
+        return FALSE;
+
+    RegCloseKey(hKey);
+    return TRUE;
+}
+
+BOOL
+StoreParentExists(
+    _In_ PCWSTR Path)
+{
+    PWSTR Parent, Separator;
+    BOOL Exists = FALSE;
+
+    Parent = StoreDuplicateString(Path);
+    if (Parent == NULL)
+        return FALSE;
+
+    Separator = wcsrchr(Parent, L'\\');
+    if (Separator != NULL)
+    {
+        *Separator = L'\0';
+        Exists = StoreKeyExists(Parent);
+    }
+
+    HeapFree(GetProcessHeap(), 0, Parent);
+    return Exists;
+}
+
+HRESULT
+StoreWriteValue(
+    _In_ PCWSTR Path,
+    _In_ PCWSTR ValueName,
+    _In_ const VARIANT *Value)
+{
+    VARIANT String;
+    HKEY hKey;
+    DWORD Number;
+    LONG Result;
+    HRESULT hr;
+
+    VariantInit(&String);
+    if (V_VT(Value) != VT_BOOL && V_VT(Value) != VT_I4)
+    {
+        hr = VariantChangeType(&String, (VARIANT *)Value, 0, VT_BSTR);
+        if (FAILED(hr))
+            return hr;
+    }
+
+    Result = RegCreateKeyExW(HKEY_LOCAL_MACHINE, Path, 0, NULL, 0, KEY_SET_VALUE, NULL, &hKey, NULL);
+    if (Result == ERROR_SUCCESS)
+    {
+        if (V_VT(Value) == VT_BOOL || V_VT(Value) == VT_I4)
+        {
+            Number = (V_VT(Value) == VT_I4) ? V_I4(Value) : (V_BOOL(Value) != VARIANT_FALSE);
+            Result = RegSetValueExW(hKey, ValueName, 0, REG_DWORD, (const BYTE *)&Number, sizeof(Number));
+        }
+        else
+        {
+            PCWSTR Data = V_BSTR(&String) ? V_BSTR(&String) : L"";
+
+            Result = RegSetValueExW(hKey, ValueName, 0, REG_SZ, (const BYTE *)Data,
+                                    (lstrlenW(Data) + 1) * sizeof(WCHAR));
+        }
+
+        RegCloseKey(hKey);
+    }
+
+    VariantClear(&String);
+    return HRESULT_FROM_WIN32(Result);
+}
+
+HRESULT
+StoreDeleteKey(
+    _In_ PCWSTR Path)
+{
+    LONG Result = SHDeleteKeyW(HKEY_LOCAL_MACHINE, Path);
+
+    if (Result == ERROR_FILE_NOT_FOUND)
+        return S_OK;
+
+    return HRESULT_FROM_WIN32(Result);
 }
