@@ -1,0 +1,31 @@
+/*
+ * PROJECT:     ReactOS API tests
+ * LICENSE:     MIT (https://spdx.org/licenses/MIT)
+ * PURPOSE:     Type library of the COM+ test component
+ * COPYRIGHT:   Copyright 2026 Alex Mendoza <05alex.mendozaa@gmail.com>
+ */
+
+import "oaidl.idl";
+
+[object, uuid(8F0B5A10-0100-4D5E-9C3B-726F73746C62)]
+interface IRosTestComp : IUnknown
+{
+    HRESULT First([in] long Value);
+    HRESULT Second([out, retval] long *Value);
+};
+
+[uuid(8F0B5A10-0200-4D5E-9C3B-726F73746C62), version(1.0)]
+library RosTestCompLib
+{
+    importlib("stdole2.tlb");
+
+    [uuid(8F0B5A10-0001-4D5E-9C3B-726F73746C62)]
+    coclass RosTestApartment { interface IRosTestComp; };
+
+    [uuid(8F0B5A10-0002-4D5E-9C3B-726F73746C62)]
+    coclass RosTestBoth { interface IRosTestComp; };
+
+    /* Never registered */
+    [uuid(8F0B5A10-0003-4D5E-9C3B-726F73746C62)]
+    coclass RosTestUnregistered { interface IRosTestComp; };
+};

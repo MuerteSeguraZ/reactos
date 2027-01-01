@@ -26,6 +26,17 @@
 #define COMADMIN_APPLICATIONS_NAME      L"Applications"
 #define COMADMIN_COMPONENTS_NAME        L"Components"
 #define COMADMIN_ROLES_NAME             L"Roles"
+#define COMADMIN_INTERFACES_NAME        L"Interfaces"
+#define COMADMIN_METHODS_NAME           L"Methods"
+
+/* Component values the catalog looks at */
+#define COMADMIN_TRANSACTION_SUPPORTED  2
+#define COMADMIN_SYNC_REQUIRED          3
+#define COMADMIN_MODEL_APARTMENT        0
+#define COMADMIN_MODEL_FREE             1
+#define COMADMIN_MODEL_MAIN             2
+#define COMADMIN_MODEL_BOTH             3
+#define COMADMIN_MODEL_NEUTRAL          4
 
 #define COMADMIN_CATALOG_MAJOR_VERSION  4
 #define COMADMIN_CATALOG_MINOR_VERSION  0
@@ -37,12 +48,15 @@ typedef enum _COMADMIN_COLLECTION_TYPE
     CollectionRoot,
     CollectionApplications,
     CollectionComponents,
-    CollectionRoles
+    CollectionRoles,
+    CollectionInterfaces,
+    CollectionMethods
 } COMADMIN_COLLECTION_TYPE;
 
 typedef enum _COMADMIN_PROPERTY_KIND
 {
     PropString,
+    PropText,
     PropName,
     PropId,
     PropBool,
@@ -51,6 +65,8 @@ typedef enum _COMADMIN_PROPERTY_KIND
     PropActivation,
     PropPassword,
     PropDirectory,
+    PropGuid,
+    PropGuidOrEmpty,
     PropReadOnly
 } COMADMIN_PROPERTY_KIND;
 
@@ -222,6 +238,19 @@ _Check_return_
 HRESULT
 ComAdminObjectDelete(
     _In_ ICatalogObject *Object);
+
+/* install.c */
+_Check_return_
+HRESULT
+ComAdminInstallComponent(
+    _In_ PCWSTR Application,
+    _In_ PCWSTR Dll,
+    _In_opt_ PCWSTR TypeLib,
+    _In_opt_ PCWSTR ProxyStub);
+
+VOID
+ComAdminUnregisterComponent(
+    _In_ PCWSTR Clsid);
 
 /* props.c */
 _Ret_maybenull_

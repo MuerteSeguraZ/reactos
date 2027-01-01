@@ -328,7 +328,10 @@ catalog_InstallComponent(
     _In_ BSTR bstrTLB,
     _In_ BSTR bstrPSDLL)
 {
-    return E_NOTIMPL;
+    if (bstrApplIDOrName == NULL || bstrDLL == NULL || bstrDLL[0] == L'\0')
+        return E_INVALIDARG;
+
+    return ComAdminInstallComponent(bstrApplIDOrName, bstrDLL, bstrTLB, bstrPSDLL);
 }
 
 static

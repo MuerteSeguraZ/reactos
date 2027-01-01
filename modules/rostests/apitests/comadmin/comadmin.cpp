@@ -14,6 +14,7 @@
 #pragma comment(lib, "oleaut32.lib")
 #pragma comment(lib, "uuid.lib")
 #pragma comment(lib, "user32.lib")
+#pragma comment(lib, "advapi32.lib")
 
 static int g_Total = 0;
 static int g_Failed = 0;
@@ -1312,6 +1313,236 @@ static void remove_fixture(ICOMAdminCatalog2 *cat, const WCHAR *key)
     apps->Release();
 }
 
+static const WCHAR kCompApartment[] = L"{8F0B5A10-0001-4D5E-9C3B-726F73746C62}";
+static const WCHAR kCompBoth[] = L"{8F0B5A10-0002-4D5E-9C3B-726F73746C62}";
+static const WCHAR kCompInterface[] = L"{8F0B5A10-0100-4D5E-9C3B-726F73746C62}";
+
+static HRESULT install(ICOMAdminCatalog2 *cat, const WCHAR *app, const WCHAR *dll)
+{
+    BSTR bApp = SysAllocString(app), bDll = SysAllocString(dll), bEmpty = SysAllocString(L"");
+    HRESULT hr = cat->InstallComponent(bApp, bDll, bEmpty, bEmpty);
+
+    SysFreeString(bApp);
+    SysFreeString(bDll);
+    SysFreeString(bEmpty);
+    return hr;
+}
+
+static BOOL class_is_registered(const WCHAR *clsid)
+{
+    WCHAR path[64] = L"CLSID\\";
+    HKEY key;
+
+    lstrcatW(path, clsid);
+    if (RegOpenKeyExW(HKEY_CLASSES_ROOT, path, 0, KEY_READ, &key))
+        return FALSE;
+    RegCloseKey(key);
+    return TRUE;
+}
+
+/* Puts, saves and reloads one component */
+static HRESULT change_component(ICatalogCollection *comps, const WCHAR *clsid, const WCHAR *prop, LONG number)
+{
+    ICatalogObject *obj;
+    HRESULT hr = E_FAIL;
+
+    test_hr(comps->Populate(), S_OK);
+    obj = get_object(comps, find_key(comps, clsid));
+    if (obj != NULL)
+    {
+        test_hr(put_long(obj, prop, number), S_OK);
+        hr = save(comps, 1);
+        obj->Release();
+    }
+    test_hr(comps->Populate(), S_OK);
+    return hr;
+}
+
+static void check_component(ICatalogCollection *comps, const WCHAR *clsid, const WCHAR *prop, VARTYPE vt,
+                            const WCHAR *expected)
+{
+    ICatalogObject *obj = get_object(comps, find_key(comps, clsid));
+
+    ok(obj != NULL, "component %ls not found\n", clsid);
+    if (obj == NULL)
+        return;
+
+    check_value(obj, prop, vt, expected);
+    obj->Release();
+}
+
+static void test_interfaces(ICatalogCollection *comps)
+{
+    ICatalogCollection *itfs, *methods;
+    ICatalogObject *obj;
+    LONG count = -1;
+    HRESULT hr;
+
+    itfs = get_related(comps, L"InterfacesForComponent", kCompApartment, &hr);
+    test_hr(hr, S_OK);
+    if (itfs == NULL)
+        return;
+
+    test_hr(itfs->Populate(), S_OK);
+    itfs->get_Count(&count);
+    ok(count == 1, "interfaces = %ld\n", count);
+    obj = get_object(itfs, 0);
+    if (obj != NULL)
+    {
+        check_value(obj, L"Name", VT_BSTR, L"IRosTestComp");
+        check_value(obj, L"IID", VT_BSTR, kCompInterface);
+        check_value(obj, L"CLSID", VT_BSTR, kCompApartment);
+        obj->Release();
+    }
+
+    methods = get_related(itfs, L"MethodsForInterface", kCompInterface, &hr);
+    test_hr(hr, S_OK);
+    if (methods != NULL)
+    {
+        test_hr(methods->Populate(), S_OK);
+        count = -1;
+        methods->get_Count(&count);
+        ok(count == 2, "methods = %ld\n", count);
+        obj = get_object(methods, 0);
+        if (obj != NULL)
+        {
+            check_value(obj, L"Name", VT_BSTR, L"First");
+            check_value(obj, L"Index", VT_I4, L"3");
+            obj->Release();
+        }
+        methods->Release();
+    }
+    itfs->Release();
+}
+
+static void test_component_rules(ICatalogCollection *comps)
+{
+    /* Just-in-time activation needs synchronization */
+    test_hr(change_component(comps, kCompBoth, L"Synchronization", 0), COMADMIN_E_OBJECTERRORS);
+    check_component(comps, kCompBoth, L"Synchronization", VT_I4, L"3");
+
+    test_hr(change_component(comps, kCompBoth, L"Transaction", 3), S_OK);
+    test_hr(change_component(comps, kCompBoth, L"JustInTimeActivation", 0), S_OK);
+    check_component(comps, kCompBoth, L"JustInTimeActivation", VT_BOOL, L"True");
+    test_hr(change_component(comps, kCompBoth, L"Synchronization", 0), S_OK);
+    check_component(comps, kCompBoth, L"Synchronization", VT_I4, L"3");
+    test_hr(change_component(comps, kCompBoth, L"Transaction", 1), S_OK);
+
+    test_hr(change_component(comps, kCompApartment, L"ObjectPoolingEnabled", 1), COMADMIN_E_OBJECTERRORS);
+    test_hr(change_component(comps, kCompBoth, L"ObjectPoolingEnabled", 1), S_OK);
+    test_hr(change_component(comps, kCompBoth, L"MinPoolSize", 5), S_OK);
+    test_hr(change_component(comps, kCompBoth, L"MaxPoolSize", 2), COMADMIN_E_OBJECTERRORS);
+}
+
+static void test_install(ICOMAdminCatalog2 *cat)
+{
+    ICatalogCollection *apps, *comps;
+    ICatalogObject *obj;
+    WCHAR dll[MAX_PATH], app[39] = L"", other[39] = L"", *slash;
+    VARIANT_BOOL flag = 0;
+    IDispatch *disp = NULL;
+    LONG count = -1, index;
+    HRESULT hr;
+
+    GetModuleFileNameW(NULL, dll, ARRAYSIZE(dll));
+    slash = wcsrchr(dll, L'\\');
+    lstrcpyW(slash + 1, L"comadmin_testcomp.dll");
+    if (GetFileAttributesW(dll) == INVALID_FILE_ATTRIBUTES)
+    {
+        skip("comadmin_testcomp.dll is missing\n");
+        return;
+    }
+
+    if (!add_fixture(cat, L"RosApiTestInstall", app) || !add_fixture(cat, L"RosApiTestOther", other))
+    {
+        skip("can't add applications, run elevated\n");
+        remove_fixture(cat, app);
+        return;
+    }
+
+    test_hr(install(cat, L"NoSuchApplication", dll), COMADMIN_E_OBJECT_DOES_NOT_EXIST);
+    test_hr(install(cat, L"", dll), COMADMIN_E_OBJECT_DOES_NOT_EXIST);
+    test_hr(install(cat, app, L""), E_INVALIDARG);
+    test_hr(install(cat, app, L"C:\\nosuchcomponent.dll"), COMADMIN_E_OBJECTERRORS);
+
+    hr = install(cat, app, dll);
+    test_hr(hr, S_OK);
+    if (FAILED(hr))
+        goto Cleanup;
+    test_hr(install(cat, other, dll), COMADMIN_E_OBJECTERRORS);
+
+    apps = get_collection(cat, L"Applications");
+    if (apps == NULL)
+        goto Cleanup;
+    comps = get_related(apps, L"Components", app, &hr);
+    if (comps == NULL)
+    {
+        apps->Release();
+        goto Cleanup;
+    }
+
+    test_hr(comps->Populate(), S_OK);
+    comps->get_Count(&count);
+    ok(count == 2, "components = %ld\n", count);
+    test_hr(comps->get_AddEnabled(&flag), S_OK);
+    ok(flag == VARIANT_FALSE, "AddEnabled = %d\n", (int)flag);
+    test_hr(comps->get_RemoveEnabled(&flag), S_OK);
+    ok(flag == VARIANT_TRUE, "RemoveEnabled = %d\n", (int)flag);
+    test_hr(comps->Add(&disp), E_NOTIMPL);
+
+    check_component(comps, kCompApartment, L"ProgID", VT_BSTR, L"RosTest.Apartment");
+    check_component(comps, kCompApartment, L"Description", VT_BSTR, L"RosTest Apartment");
+    check_component(comps, kCompApartment, L"ThreadingModel", VT_I4, L"0");
+    check_component(comps, kCompApartment, L"ApplicationID", VT_BSTR, app);
+    check_component(comps, kCompApartment, L"Transaction", VT_I4, L"1");
+    check_component(comps, kCompApartment, L"Synchronization", VT_I4, L"3");
+    check_component(comps, kCompApartment, L"JustInTimeActivation", VT_BOOL, L"True");
+    check_component(comps, kCompApartment, L"CreationTimeout", VT_I4, L"60000");
+    check_component(comps, kCompBoth, L"ProgID", VT_BSTR, L"");
+    check_component(comps, kCompBoth, L"ThreadingModel", VT_I4, L"3");
+
+    obj = get_object(comps, find_key(comps, kCompBoth));
+    if (obj != NULL)
+    {
+        test_hr(put_string(obj, L"ProgID", L"x"), E_INVALIDARG);
+        test_hr(put_string(obj, L"CLSID", kCompApartment), E_INVALIDARG);
+        test_hr(put_long(obj, L"Transaction", 9), E_INVALIDARG);
+        obj->Release();
+    }
+
+    test_interfaces(comps);
+    test_component_rules(comps);
+
+    /* Installing again keeps the settings, but not the description */
+    test_hr(comps->Populate(), S_OK);
+    obj = get_object(comps, find_key(comps, kCompApartment));
+    if (obj != NULL)
+    {
+        test_hr(put_string(obj, L"Description", L"edited"), S_OK);
+        test_hr(save(comps, 1), S_OK);
+        obj->Release();
+    }
+    test_hr(install(cat, app, dll), S_OK);
+    test_hr(comps->Populate(), S_OK);
+    check_component(comps, kCompBoth, L"MinPoolSize", VT_I4, L"5");
+    check_component(comps, kCompApartment, L"Description", VT_BSTR, L"RosTest Apartment");
+
+    index = find_key(comps, kCompApartment);
+    test_hr(comps->Remove(index), S_OK);
+    ok(class_is_registered(kCompApartment), "class unregistered before SaveChanges\n");
+    test_hr(save(comps, 1), S_OK);
+    ok(!class_is_registered(kCompApartment), "class still registered\n");
+    ok(class_is_registered(kCompBoth), "other class unregistered\n");
+
+    comps->Release();
+    apps->Release();
+
+Cleanup:
+    remove_fixture(cat, app);
+    remove_fixture(cat, other);
+    ok(!class_is_registered(kCompBoth), "class left behind by the application\n");
+}
+
 START_TEST(comadmin)
 {
     ICOMAdminCatalog2 *cat = NULL;
@@ -1340,6 +1571,7 @@ START_TEST(comadmin)
     remove_fixture(cat, first);
     remove_fixture(cat, second);
     test_writes(cat);
+    test_install(cat);
     test_connect(cat);
     test_errors(cat);
 

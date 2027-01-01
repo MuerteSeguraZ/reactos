@@ -97,10 +97,19 @@ CollectionAppend(
 
 static
 BOOL
-CollectionIsWritable(
+CollectionCanAdd(
     _In_ PCOMADMIN_COLLECTION This)
 {
     return This->Type == CollectionApplications || This->Type == CollectionRoles;
+}
+
+static
+BOOL
+CollectionCanRemove(
+    _In_ PCOMADMIN_COLLECTION This)
+{
+    /* Components are added through InstallComponent */
+    return CollectionCanAdd(This) || This->Type == CollectionComponents;
 }
 
 /* IEnumVARIANT */
@@ -486,8 +495,7 @@ collection_Remove(
     if (lIndex < 0 || (ULONG)lIndex >= This->Count)
         return E_INVALIDARG;
 
-    /* FIXME: component removal isn't measured yet */
-    if (!CollectionIsWritable(This))
+    if (!CollectionCanRemove(This))
         return E_NOTIMPL;
 
     Object = This->Items[lIndex];
@@ -529,8 +537,7 @@ collection_Add(
 
     *ppCatalogObject = NULL;
 
-    /* FIXME: components are added through InstallComponent */
-    if (!CollectionIsWritable(This))
+    if (!CollectionCanAdd(This))
         return E_NOTIMPL;
 
     hr = ComAdminCreateObject(This->Type, This->Path, NULL, &Object);
@@ -644,6 +651,10 @@ collection_SaveChanges(
     This->Removed = NULL;
     This->RemovedCount = 0;
 
+    /* Component failures are reported as a whole */
+    if (This->Type == CollectionComponents && FAILED(hr) && hr != E_OUTOFMEMORY && hr != E_NOTIMPL)
+        hr = COMADMIN_E_OBJECTERRORS;
+
     *pcChanges = Changes;
     return hr;
 }
@@ -660,7 +671,7 @@ collection_GetCollection(
     PCOMADMIN_COLLECTION This = impl_from_ICatalogCollection(iface);
     ICatalogCollection *Collection;
     COMADMIN_COLLECTION_TYPE Type;
-    PCWSTR Name;
+    PCWSTR Name, Leaf;
     PWSTR ObjectPath = NULL, CollectionPath = NULL;
     BSTR Key;
     HRESULT hr;
@@ -685,18 +696,27 @@ collection_GetCollection(
         return ComAdminGetTopLevelCollection(bstrCollName, ppCatalogCollection);
     }
 
-    if (This->Type != CollectionApplications)
-        return E_INVALIDARG;
-
-    if (lstrcmpiW(bstrCollName, COMADMIN_COMPONENTS_NAME) == 0)
+    if (This->Type == CollectionApplications && lstrcmpiW(bstrCollName, COMADMIN_COMPONENTS_NAME) == 0)
     {
         Type = CollectionComponents;
-        Name = COMADMIN_COMPONENTS_NAME;
+        Name = Leaf = COMADMIN_COMPONENTS_NAME;
     }
-    else if (lstrcmpiW(bstrCollName, COMADMIN_ROLES_NAME) == 0)
+    else if (This->Type == CollectionApplications && lstrcmpiW(bstrCollName, COMADMIN_ROLES_NAME) == 0)
     {
         Type = CollectionRoles;
-        Name = COMADMIN_ROLES_NAME;
+        Name = Leaf = COMADMIN_ROLES_NAME;
+    }
+    else if (This->Type == CollectionComponents && lstrcmpiW(bstrCollName, L"InterfacesForComponent") == 0)
+    {
+        Type = CollectionInterfaces;
+        Name = L"InterfacesForComponent";
+        Leaf = COMADMIN_INTERFACES_NAME;
+    }
+    else if (This->Type == CollectionInterfaces && lstrcmpiW(bstrCollName, L"MethodsForInterface") == 0)
+    {
+        Type = CollectionMethods;
+        Name = L"MethodsForInterface";
+        Leaf = COMADMIN_METHODS_NAME;
     }
     else
     {
@@ -717,7 +737,7 @@ collection_GetCollection(
     if (ObjectPath == NULL)
         return E_OUTOFMEMORY;
 
-    CollectionPath = StoreJoinPath(ObjectPath, Name);
+    CollectionPath = StoreJoinPath(ObjectPath, Leaf);
     if (CollectionPath == NULL)
     {
         hr = E_OUTOFMEMORY;
@@ -770,7 +790,7 @@ collection_get_AddEnabled(
     if (pVarBool == NULL)
         return E_POINTER;
 
-    *pVarBool = CollectionIsWritable(This) ? VARIANT_TRUE : VARIANT_FALSE;
+    *pVarBool = CollectionCanAdd(This) ? VARIANT_TRUE : VARIANT_FALSE;
     return S_OK;
 }
 
@@ -786,7 +806,7 @@ collection_get_RemoveEnabled(
     if (pVarBool == NULL)
         return E_POINTER;
 
-    *pVarBool = CollectionIsWritable(This) ? VARIANT_TRUE : VARIANT_FALSE;
+    *pVarBool = CollectionCanRemove(This) ? VARIANT_TRUE : VARIANT_FALSE;
     return S_OK;
 }
 

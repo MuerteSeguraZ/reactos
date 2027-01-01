@@ -10,8 +10,11 @@
 #define AUTHCAP_MASK 0x1362
 
 #define PROP_STRING(n, d)       { L##n, PropString, VT_BSTR, L##d, 0, 0, 0 }
+#define PROP_TEXT(n)            { L##n, PropText, VT_BSTR, L"", 0, 0, 0 }
 #define PROP_BOOL(n, d)         { L##n, PropBool, VT_BOOL, NULL, d, 0, 0 }
 #define PROP_INT(n, d, lo, hi)  { L##n, PropInt, VT_I4, NULL, d, lo, hi }
+#define PROP_FIXED(n, d)        { L##n, PropReadOnly, VT_I4, NULL, d, 0, 0 }
+#define PROP_FLAG(n, d)         { L##n, PropReadOnly, VT_BOOL, NULL, d, 0, 0 }
 #define PROP_SPECIAL(n, k, s)   { L##n, k, VT_BSTR, s, 0, 0, 0 }
 
 static const COMADMIN_PROPERTY g_ApplicationProps[] =
@@ -74,6 +77,72 @@ static const COMADMIN_PROPERTY g_RoleProps[] =
     PROP_STRING("Description", "")
 };
 
+static const COMADMIN_PROPERTY g_ComponentProps[] =
+{
+    PROP_SPECIAL("ProgID", PropReadOnly, L""),
+    PROP_SPECIAL("CLSID", PropReadOnly, L""),
+    PROP_INT("Transaction", 1, 0, 4),
+    PROP_FIXED("ThreadingModel", 0),
+    PROP_INT("Synchronization", 3, 0, 4),
+    PROP_BOOL("JustInTimeActivation", 1),
+    PROP_SPECIAL("ApplicationID", PropGuid, L""),
+    PROP_BOOL("IISIntrinsics", 0),
+    PROP_BOOL("COMTIIntrinsics", 0),
+    PROP_BOOL("ComponentAccessChecksEnabled", 0),
+    PROP_INT("MinPoolSize", 0, 0, 1048576),
+    PROP_INT("MaxPoolSize", 1048576, 1, 1048576),
+    PROP_INT("CreationTimeout", 60000, 0, MAXLONG),
+    PROP_TEXT("ConstructorString"),
+    PROP_BOOL("ObjectPoolingEnabled", 0),
+    PROP_BOOL("ConstructionEnabled", 0),
+    PROP_BOOL("LoadBalancingSupported", 0),
+    PROP_SPECIAL("DLL", PropReadOnly, L""),
+    PROP_BOOL("EventTrackingEnabled", 1),
+    PROP_TEXT("Description"),
+    PROP_BOOL("MustRunInClientContext", 0),
+    PROP_TEXT("ExceptionClass"),
+    PROP_FIXED("VersionMajor", 0),
+    PROP_FIXED("VersionMinor", 0),
+    PROP_FIXED("VersionBuild", 0),
+    PROP_FIXED("VersionSubBuild", 0),
+    PROP_FLAG("IsEventClass", 0),
+    PROP_BOOL("AllowInprocSubscribers", 1),
+    PROP_BOOL("FireInParallel", 0),
+    PROP_TEXT("PublisherID"),
+    { L"MultiInterfacePublisherFilterCLSID", PropGuidOrEmpty, VT_EMPTY, NULL, 0, 0, 0 },
+    PROP_INT("ComponentTransactionTimeout", 0, 0, 3600),
+    PROP_BOOL("ComponentTransactionTimeoutEnabled", 0),
+    PROP_BOOL("IsEnabled", 1),
+    PROP_BOOL("MustRunInDefaultContext", 0),
+    PROP_INT("TxIsolationLevel", 4, 0, 4),
+    PROP_BOOL("IsPrivateComponent", 0),
+    PROP_FIXED("Bitness", 1),
+    PROP_TEXT("SoapAssemblyName"),
+    PROP_TEXT("SoapTypeName"),
+    PROP_BOOL("InitializesServerApplication", 0),
+    PROP_FLAG("IsInstalled", 1)
+};
+
+static const COMADMIN_PROPERTY g_InterfaceProps[] =
+{
+    PROP_SPECIAL("Name", PropReadOnly, L""),
+    PROP_SPECIAL("IID", PropReadOnly, L""),
+    PROP_SPECIAL("CLSID", PropReadOnly, L""),
+    PROP_STRING("Description", ""),
+    PROP_BOOL("QueuingEnabled", 0),
+    PROP_FLAG("QueuingSupported", 0)
+};
+
+static const COMADMIN_PROPERTY g_MethodProps[] =
+{
+    PROP_FIXED("Index", 0),
+    PROP_SPECIAL("Name", PropReadOnly, L""),
+    PROP_SPECIAL("CLSID", PropReadOnly, L""),
+    PROP_SPECIAL("IID", PropReadOnly, L""),
+    PROP_STRING("Description", ""),
+    PROP_BOOL("AutoComplete", 0)
+};
+
 const COMADMIN_PROPERTY *
 ComAdminGetProperties(
     _In_ COMADMIN_COLLECTION_TYPE Type,
@@ -84,6 +153,18 @@ ComAdminGetProperties(
         case CollectionApplications:
             *Count = ARRAYSIZE(g_ApplicationProps);
             return g_ApplicationProps;
+
+        case CollectionComponents:
+            *Count = ARRAYSIZE(g_ComponentProps);
+            return g_ComponentProps;
+
+        case CollectionInterfaces:
+            *Count = ARRAYSIZE(g_InterfaceProps);
+            return g_InterfaceProps;
+
+        case CollectionMethods:
+            *Count = ARRAYSIZE(g_MethodProps);
+            return g_MethodProps;
 
         case CollectionRoles:
             *Count = ARRAYSIZE(g_RoleProps);
@@ -110,7 +191,7 @@ ComAdminDefaultValue(
     {
         V_I4(Value) = Property->Number;
     }
-    else
+    else if (Property->VarType == VT_BSTR)
     {
         V_BSTR(Value) = SysAllocString(Property->String);
         if (V_BSTR(Value) == NULL)
@@ -328,7 +409,22 @@ ComAdminConvertValue(
             hr = ConvertName(&Value, Result);
             break;
 
+        case PropText:
+            /* Component strings take VT_I4 too */
+            if (V_VT(&Value) == VT_BSTR || V_VT(&Value) == VT_I2 || V_VT(&Value) == VT_I4)
+                hr = VariantCopy(Result, &Value);
+            break;
+
+        case PropGuidOrEmpty:
+            if (V_VT(&Value) == VT_BSTR && SysStringLen(V_BSTR(&Value)) == 0)
+            {
+                hr = VariantCopy(Result, &Value);
+                break;
+            }
+            __fallthrough;
+
         case PropId:
+        case PropGuid:
             if (V_VT(&Value) == VT_BSTR && SysStringLen(V_BSTR(&Value)) == 38 &&
                 SUCCEEDED(CLSIDFromString(V_BSTR(&Value), &Clsid)))
             {

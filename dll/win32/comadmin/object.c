@@ -41,6 +41,10 @@ ObjectGetKeyPropertyName(
             return L"ID";
         case CollectionComponents:
             return L"CLSID";
+        case CollectionInterfaces:
+            return L"IID";
+        case CollectionMethods:
+            return L"";
         default:
             return L"Name";
     }
@@ -71,7 +75,6 @@ ObjectCurrentKey(
 {
     LONG Index;
 
-    /* Components have no schema, their key never changes */
     Index = ObjectFindProperty(This, ObjectGetKeyPropertyName(This->Type));
     if (Index < 0)
         return This->SavedKey;
@@ -233,9 +236,7 @@ object_get_Value(
     _Out_ VARIANT *pvarRetVal)
 {
     PCOMADMIN_OBJECT This = impl_from_ICatalogObject(iface);
-    PWSTR Path;
     LONG Index;
-    HRESULT hr;
 
     if (bstrPropName == NULL || pvarRetVal == NULL)
         return E_INVALIDARG;
@@ -244,33 +245,11 @@ object_get_Value(
     if (This->Removed)
         return E_NOTIMPL;
 
-    if (This->Props != NULL)
-    {
-        Index = ObjectFindProperty(This, bstrPropName);
-        if (Index < 0 || This->Props[Index].Kind == PropPassword)
-            return E_INVALIDARG;
-
-        return VariantCopy(pvarRetVal, &This->Values[Index]);
-    }
-
-    if (lstrcmpW(bstrPropName, ObjectGetKeyPropertyName(This->Type)) == 0)
-        return ObjectStringToVariant(This->SavedKey, pvarRetVal);
-
-    Path = StoreJoinPath(This->CollectionPath, This->SavedKey);
-    if (Path == NULL)
-        return E_OUTOFMEMORY;
-
-    hr = StoreReadValue(Path, bstrPropName, pvarRetVal);
-    HeapFree(GetProcessHeap(), 0, Path);
-    if (hr == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND))
-    {
-        if (lstrcmpW(bstrPropName, L"Name") == 0)
-            return ObjectStringToVariant(This->SavedKey, pvarRetVal);
-
+    Index = ObjectFindProperty(This, bstrPropName);
+    if (Index < 0 || This->Props[Index].Kind == PropPassword)
         return E_INVALIDARG;
-    }
 
-    return hr;
+    return VariantCopy(pvarRetVal, &This->Values[Index]);
 }
 
 static
@@ -289,8 +268,7 @@ object_put_Value(
     if (bstrPropName == NULL)
         return E_INVALIDARG;
 
-    /* FIXME: component writes aren't measured yet */
-    if (This->Removed || This->Props == NULL)
+    if (This->Removed)
         return E_NOTIMPL;
 
     Index = ObjectFindProperty(This, bstrPropName);
@@ -304,6 +282,13 @@ object_put_Value(
     /* FIXME: changing the ID of a loaded application isn't measured */
     if (This->Loaded && This->Props[Index].Kind == PropId)
         return E_NOTIMPL;
+
+    /* FIXME: interface and method writes */
+    if ((This->Type == CollectionInterfaces || This->Type == CollectionMethods) &&
+        This->Props[Index].Kind != PropReadOnly)
+    {
+        return E_NOTIMPL;
+    }
 
     hr = ComAdminConvertValue(&This->Props[Index], &val, &Value);
     if (FAILED(hr))
@@ -327,7 +312,8 @@ object_get_Key(
     if (pvarRetVal == NULL)
         return E_INVALIDARG;
 
-    return ObjectStringToVariant(ObjectCurrentKey(This), pvarRetVal);
+    /* Methods have an empty key */
+    return ObjectStringToVariant(This->Type == CollectionMethods ? L"" : ObjectCurrentKey(This), pvarRetVal);
 }
 
 static
@@ -338,28 +324,16 @@ object_get_Name(
     _Out_ VARIANT *pvarRetVal)
 {
     PCOMADMIN_OBJECT This = impl_from_ICatalogObject(iface);
-    PWSTR Path;
     LONG Index;
-    HRESULT hr;
 
     if (pvarRetVal == NULL)
         return E_INVALIDARG;
 
     VariantInit(pvarRetVal);
-    Index = ObjectFindProperty(This, L"Name");
-    if (Index >= 0)
-        return VariantCopy(pvarRetVal, &This->Values[Index]);
 
-    Path = StoreJoinPath(This->CollectionPath, This->SavedKey);
-    if (Path == NULL)
-        return E_OUTOFMEMORY;
-
-    hr = StoreReadValue(Path, L"Name", pvarRetVal);
-    HeapFree(GetProcessHeap(), 0, Path);
-    if (FAILED(hr))
-        return ObjectStringToVariant(This->SavedKey, pvarRetVal);
-
-    return hr;
+    /* Components are named after their ProgID */
+    Index = ObjectFindProperty(This, This->Type == CollectionComponents ? L"ProgID" : L"Name");
+    return VariantCopy(pvarRetVal, &This->Values[Index]);
 }
 
 static
@@ -371,22 +345,19 @@ object_IsPropertyReadOnly(
     _Out_ VARIANT_BOOL *pbRetVal)
 {
     PCOMADMIN_OBJECT This = impl_from_ICatalogObject(iface);
-    BOOL ReadOnly = TRUE;
+    BOOL ReadOnly;
     LONG Index;
 
     if (bstrPropName == NULL || pbRetVal == NULL)
         return E_INVALIDARG;
 
     *pbRetVal = VARIANT_FALSE;
-    if (This->Props != NULL)
-    {
-        Index = ObjectFindProperty(This, bstrPropName);
-        if (Index < 0)
-            return E_INVALIDARG;
+    Index = ObjectFindProperty(This, bstrPropName);
+    if (Index < 0)
+        return E_INVALIDARG;
 
-        ReadOnly = This->Props[Index].Kind == PropReadOnly ||
-                   (This->Type == CollectionRoles && This->Loaded && This->Props[Index].Kind == PropName);
-    }
+    ReadOnly = This->Props[Index].Kind == PropReadOnly ||
+               (This->Type == CollectionRoles && This->Loaded && This->Props[Index].Kind == PropName);
 
     *pbRetVal = ReadOnly ? VARIANT_TRUE : VARIANT_FALSE;
     return S_OK;
@@ -421,15 +392,12 @@ object_IsPropertyWriteOnly(
         return E_INVALIDARG;
 
     *pbRetVal = VARIANT_FALSE;
-    if (This->Props != NULL)
-    {
-        Index = ObjectFindProperty(This, bstrPropName);
-        if (Index < 0)
-            return E_INVALIDARG;
+    Index = ObjectFindProperty(This, bstrPropName);
+    if (Index < 0)
+        return E_INVALIDARG;
 
-        if (This->Props[Index].Kind == PropPassword)
-            *pbRetVal = VARIANT_TRUE;
-    }
+    if (This->Props[Index].Kind == PropPassword)
+        *pbRetVal = VARIANT_TRUE;
 
     return S_OK;
 }
@@ -468,7 +436,8 @@ ObjectLoadValue(
     {
         V_BOOL(Value) = V_I4(&Stored) ? VARIANT_TRUE : VARIANT_FALSE;
     }
-    else if (Property->VarType == V_VT(&Stored))
+    else if (Property->VarType == V_VT(&Stored) ||
+             (Property->VarType == VT_EMPTY && V_VT(&Stored) == VT_BSTR))
     {
         VariantClear(Value);
         *Value = Stored;
@@ -527,8 +496,11 @@ ObjectInitValues(
         Key = Guid;
     }
 
-    VariantClear(&This->Values[Index]);
-    hr = ObjectStringToVariant(Key, &This->Values[Index]);
+    if (Index >= 0)
+    {
+        VariantClear(&This->Values[Index]);
+        hr = ObjectStringToVariant(Key, &This->Values[Index]);
+    }
 
 Cleanup:
     HeapFree(GetProcessHeap(), 0, Path);
@@ -564,7 +536,7 @@ ComAdminCreateObject(
 
     if (This->CollectionPath == NULL || (Key != NULL && This->SavedKey == NULL))
         hr = E_OUTOFMEMORY;
-    else if (This->Props != NULL)
+    else
         hr = ObjectInitValues(This, Key);
 
     if (FAILED(hr))
@@ -630,6 +602,79 @@ ObjectStoredFlagIsClear(
     return Clear;
 }
 
+/* Components are locked by their application */
+static
+BOOL
+ObjectApplicationIsLocked(
+    _In_ PCOMADMIN_OBJECT This)
+{
+    PWSTR Path, Separator;
+    VARIANT Value;
+    BOOL Locked = FALSE;
+
+    Path = StoreDuplicateString(This->CollectionPath);
+    if (Path == NULL)
+        return FALSE;
+
+    Separator = wcsrchr(Path, L'\\');
+    if (Separator != NULL)
+    {
+        *Separator = L'\0';
+        if (SUCCEEDED(StoreReadValue(Path, L"Changeable", &Value)))
+        {
+            Locked = (V_VT(&Value) == VT_I4 && V_I4(&Value) == 0);
+            VariantClear(&Value);
+        }
+    }
+
+    HeapFree(GetProcessHeap(), 0, Path);
+    return Locked;
+}
+
+static
+VARIANT *
+ObjectValue(
+    _In_ PCOMADMIN_OBJECT This,
+    _In_ PCWSTR Name)
+{
+    return &This->Values[ObjectFindProperty(This, Name)];
+}
+
+static
+HRESULT
+ObjectCheckComponent(
+    _In_ PCOMADMIN_OBJECT This)
+{
+    LONG Model = V_I4(ObjectValue(This, L"ThreadingModel"));
+    PCWSTR Application = V_BSTR(ObjectValue(This, L"ApplicationID"));
+
+    if (ObjectApplicationIsLocked(This))
+        return COMADMIN_E_NOTCHANGEABLE;
+
+    /* FIXME: moving a component to another application isn't measured */
+    if (Application != NULL && wcsstr(This->CollectionPath, Application) == NULL)
+        return E_NOTIMPL;
+
+    /* Transactions turn these on by themselves, see ComAdminObjectWrite */
+    if (V_I4(ObjectValue(This, L"Transaction")) < COMADMIN_TRANSACTION_SUPPORTED &&
+        V_BOOL(ObjectValue(This, L"JustInTimeActivation")) != VARIANT_FALSE &&
+        V_I4(ObjectValue(This, L"Synchronization")) < COMADMIN_SYNC_REQUIRED)
+    {
+        return COMADMIN_E_PROPERTYSAVEFAILED;
+    }
+
+    if (V_BOOL(ObjectValue(This, L"ObjectPoolingEnabled")) != VARIANT_FALSE &&
+        (Model == COMADMIN_MODEL_APARTMENT || Model == COMADMIN_MODEL_MAIN))
+    {
+        return COMADMIN_E_OBJECTNOTPOOLABLE;
+    }
+
+    if (V_I4(ObjectValue(This, L"MaxPoolSize")) < V_I4(ObjectValue(This, L"MinPoolSize")))
+        return COMADMIN_E_PROPERTYSAVEFAILED;
+
+    return S_OK;
+}
+
 HRESULT
 ComAdminObjectCheckRemove(
     _In_ ICatalogObject *Object)
@@ -638,6 +683,9 @@ ComAdminObjectCheckRemove(
 
     if (This->Type == CollectionApplications && ObjectStoredFlagIsClear(This, L"Deleteable"))
         return COMADMIN_E_NOTDELETEABLE;
+
+    if (This->Type == CollectionComponents && ObjectApplicationIsLocked(This))
+        return COMADMIN_E_NOTCHANGEABLE;
 
     return S_OK;
 }
@@ -657,6 +705,9 @@ ComAdminObjectCheckWrite(
     ULONG i;
     PWSTR Path;
     BOOL Exists;
+
+    if (This->Type == CollectionComponents)
+        return ObjectCheckComponent(This);
 
     if (This->Type == CollectionApplications)
     {
@@ -701,6 +752,43 @@ ComAdminObjectCheckWrite(
     return (This->Type == CollectionRoles) ? COMADMIN_E_ROLEEXISTS : E_NOTIMPL;
 }
 
+static
+HRESULT
+ObjectWriteProperty(
+    _In_ PCOMADMIN_OBJECT This,
+    _In_ ULONG Index,
+    _In_ PCWSTR Path)
+{
+    const COMADMIN_PROPERTY *Property = &This->Props[Index];
+    VARIANT Value;
+    HRESULT hr;
+
+    if (V_VT(&This->Values[Index]) == VT_EMPTY)
+        return S_OK;
+
+    VariantInit(&Value);
+    if (Property->VarType == VT_BSTR)
+        hr = VariantChangeType(&Value, &This->Values[Index], 0, VT_BSTR);
+    else
+        hr = VariantCopy(&Value, &This->Values[Index]);
+    if (FAILED(hr))
+        return hr;
+
+    /* Windows silently overrides these for transactional components */
+    if (This->Type == CollectionComponents &&
+        V_I4(ObjectValue(This, L"Transaction")) >= COMADMIN_TRANSACTION_SUPPORTED)
+    {
+        if (lstrcmpW(Property->Name, L"JustInTimeActivation") == 0)
+            V_BOOL(&Value) = VARIANT_TRUE;
+        else if (lstrcmpW(Property->Name, L"Synchronization") == 0 && V_I4(&Value) < COMADMIN_SYNC_REQUIRED)
+            V_I4(&Value) = COMADMIN_SYNC_REQUIRED;
+    }
+
+    hr = StoreWriteValue(Path, Property->Name, &Value);
+    VariantClear(&Value);
+    return hr;
+}
+
 HRESULT
 ComAdminObjectWrite(
     _In_ ICatalogObject *Object)
@@ -725,7 +813,7 @@ ComAdminObjectWrite(
         if (This->Props[i].Kind == PropPassword || This->Props[i].Kind == PropId)
             continue;
 
-        hr = StoreWriteValue(Path, This->Props[i].Name, &This->Values[i]);
+        hr = ObjectWriteProperty(This, i, Path);
     }
 
     if (SUCCEEDED(hr))
@@ -741,6 +829,28 @@ Cleanup:
     return hr;
 }
 
+static
+VOID
+ObjectUnregisterComponents(
+    _In_ PCWSTR ApplicationPath)
+{
+    PWSTR Path, *Keys;
+    ULONG Count, i;
+
+    Path = StoreJoinPath(ApplicationPath, COMADMIN_COMPONENTS_NAME);
+    if (Path == NULL)
+        return;
+
+    if (SUCCEEDED(StoreEnumSubKeys(Path, &Keys, &Count)))
+    {
+        for (i = 0; i < Count; i++)
+            ComAdminUnregisterComponent(Keys[i]);
+        StoreFreeKeys(Keys, Count);
+    }
+
+    HeapFree(GetProcessHeap(), 0, Path);
+}
+
 HRESULT
 ComAdminObjectDelete(
     _In_ ICatalogObject *Object)
@@ -752,6 +862,15 @@ ComAdminObjectDelete(
     Path = StoreJoinPath(This->CollectionPath, This->SavedKey);
     if (Path == NULL)
         return E_OUTOFMEMORY;
+
+    if (This->Type == CollectionComponents)
+    {
+        ComAdminUnregisterComponent(This->SavedKey);
+    }
+    else if (This->Type == CollectionApplications)
+    {
+        ObjectUnregisterComponents(Path);
+    }
 
     hr = StoreDeleteKey(Path);
     HeapFree(GetProcessHeap(), 0, Path);
