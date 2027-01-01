@@ -318,7 +318,8 @@ WriteMethods(
     _In_ UINT FuncCount,
     _In_ PCWSTR MethodsPath,
     _In_ PCWSTR Clsid,
-    _In_ PCWSTR Iid)
+    _In_ PCWSTR Iid,
+    _In_ LONG FirstSlot)
 {
     FUNCDESC *Func;
     WCHAR Leaf[16];
@@ -334,7 +335,8 @@ WriteMethods(
         if (FAILED(hr))
             break;
 
-        Slot = Func->oVft / sizeof(PVOID);
+        /* Dispinterface methods carry no vtable offset */
+        Slot = (FirstSlot != 0) ? FirstSlot + i : Func->oVft / sizeof(PVOID);
         hr = ITypeInfo_GetDocumentation(TypeInfo, Func->memid, &Name, NULL, NULL, NULL);
         ITypeInfo_ReleaseFuncDesc(TypeInfo, Func);
         if (FAILED(hr))
@@ -366,6 +368,82 @@ WriteMethods(
     return hr;
 }
 
+/* Switches a dual interface to its vtable side */
+static
+HRESULT
+GetVtableView(
+    _In_ ITypeInfo *TypeInfo,
+    _Outptr_ ITypeInfo **Vtable)
+{
+    TYPEATTR *Attr;
+    HREFTYPE RefType;
+    BOOL Dual;
+    HRESULT hr;
+
+    *Vtable = NULL;
+
+    hr = ITypeInfo_GetTypeAttr(TypeInfo, &Attr);
+    if (FAILED(hr))
+        return hr;
+
+    Dual = Attr->typekind == TKIND_DISPATCH && (Attr->wTypeFlags & TYPEFLAG_FDUAL);
+    ITypeInfo_ReleaseTypeAttr(TypeInfo, Attr);
+
+    if (!Dual)
+    {
+        *Vtable = TypeInfo;
+        ITypeInfo_AddRef(TypeInfo);
+        return S_OK;
+    }
+
+    hr = ITypeInfo_GetRefTypeOfImplType(TypeInfo, -1, &RefType);
+    if (SUCCEEDED(hr))
+        hr = ITypeInfo_GetRefTypeInfo(TypeInfo, RefType, Vtable);
+    return hr;
+}
+
+/* Inherited methods are listed too */
+static
+HRESULT
+WriteVtableMethods(
+    _In_ ITypeInfo *TypeInfo,
+    _In_ PCWSTR MethodsPath,
+    _In_ PCWSTR Clsid,
+    _In_ PCWSTR Iid)
+{
+    ITypeInfo *Base, *Vtable;
+    TYPEATTR *Attr;
+    HREFTYPE RefType;
+    HRESULT hr;
+
+    hr = ITypeInfo_GetTypeAttr(TypeInfo, &Attr);
+    if (FAILED(hr))
+        return hr;
+
+    if (IsEqualGUID(&Attr->guid, &IID_IUnknown) || IsEqualGUID(&Attr->guid, &IID_IDispatch))
+        goto Cleanup;
+
+    if (Attr->cImplTypes != 0 &&
+        SUCCEEDED(ITypeInfo_GetRefTypeOfImplType(TypeInfo, 0, &RefType)) &&
+        SUCCEEDED(ITypeInfo_GetRefTypeInfo(TypeInfo, RefType, &Base)))
+    {
+        hr = GetVtableView(Base, &Vtable);
+        ITypeInfo_Release(Base);
+        if (SUCCEEDED(hr))
+        {
+            hr = WriteVtableMethods(Vtable, MethodsPath, Clsid, Iid);
+            ITypeInfo_Release(Vtable);
+        }
+    }
+
+    if (SUCCEEDED(hr))
+        hr = WriteMethods(TypeInfo, Attr->cFuncs, MethodsPath, Clsid, Iid, 0);
+
+Cleanup:
+    ITypeInfo_ReleaseTypeAttr(TypeInfo, Attr);
+    return hr;
+}
+
 static
 HRESULT
 WriteInterface(
@@ -373,45 +451,39 @@ WriteInterface(
     _In_ PCWSTR InterfacesPath,
     _In_ PCWSTR Clsid)
 {
-    ITypeInfo *Vtable = NULL;
+    ITypeInfo *Vtable;
     TYPEATTR *Attr;
-    HREFTYPE RefType;
     WCHAR Iid[GUID_CHARS];
     PWSTR Path = NULL, Methods = NULL;
     BSTR Name = NULL;
     HRESULT hr;
 
-    hr = ITypeInfo_GetTypeAttr(TypeInfo, &Attr);
+    hr = GetVtableView(TypeInfo, &Vtable);
     if (FAILED(hr))
         return hr;
 
-    /* Look at the vtable side of dual interfaces */
-    if (Attr->typekind == TKIND_DISPATCH && (Attr->wTypeFlags & TYPEFLAG_FDUAL) &&
-        SUCCEEDED(ITypeInfo_GetRefTypeOfImplType(TypeInfo, -1, &RefType)) &&
-        SUCCEEDED(ITypeInfo_GetRefTypeInfo(TypeInfo, RefType, &Vtable)))
+    hr = ITypeInfo_GetTypeAttr(Vtable, &Attr);
+    if (FAILED(hr))
     {
-        ITypeInfo_ReleaseTypeAttr(TypeInfo, Attr);
-        TypeInfo = Vtable;
-        hr = ITypeInfo_GetTypeAttr(TypeInfo, &Attr);
-        if (FAILED(hr))
-            goto Cleanup;
+        ITypeInfo_Release(Vtable);
+        return hr;
     }
 
     if (IsEqualGUID(&Attr->guid, &IID_IUnknown) || IsEqualGUID(&Attr->guid, &IID_IDispatch))
-        goto Release;
+        goto Cleanup;
 
     StringFromGUID2(&Attr->guid, Iid, ARRAYSIZE(Iid));
 
-    hr = ITypeInfo_GetDocumentation(TypeInfo, MEMBERID_NIL, &Name, NULL, NULL, NULL);
+    hr = ITypeInfo_GetDocumentation(Vtable, MEMBERID_NIL, &Name, NULL, NULL, NULL);
     if (FAILED(hr))
-        goto Release;
+        goto Cleanup;
 
     Path = StoreJoinPath(InterfacesPath, Iid);
     Methods = Path ? StoreJoinPath(Path, COMADMIN_METHODS_NAME) : NULL;
     if (Methods == NULL)
     {
         hr = E_OUTOFMEMORY;
-        goto Release;
+        goto Cleanup;
     }
 
     hr = WriteDefaults(CollectionInterfaces, Path);
@@ -421,18 +493,21 @@ WriteInterface(
         hr = WriteString(Path, L"IID", Iid);
     if (SUCCEEDED(hr))
         hr = WriteString(Path, L"CLSID", Clsid);
-    if (SUCCEEDED(hr) && Attr->typekind == TKIND_INTERFACE)
-        hr = WriteMethods(TypeInfo, Attr->cFuncs, Methods, Clsid, Iid);
+    if (FAILED(hr))
+        goto Cleanup;
 
-Release:
-    ITypeInfo_ReleaseTypeAttr(TypeInfo, Attr);
+    /* Dispinterface methods follow the seven IDispatch slots */
+    if (Attr->typekind == TKIND_DISPATCH)
+        hr = WriteMethods(Vtable, Attr->cFuncs, Methods, Clsid, Iid, 7);
+    else
+        hr = WriteVtableMethods(Vtable, Methods, Clsid, Iid);
 
 Cleanup:
+    ITypeInfo_ReleaseTypeAttr(Vtable, Attr);
+    ITypeInfo_Release(Vtable);
     SysFreeString(Name);
     HeapFree(GetProcessHeap(), 0, Methods);
     HeapFree(GetProcessHeap(), 0, Path);
-    if (Vtable != NULL)
-        ITypeInfo_Release(Vtable);
     return hr;
 }
 
@@ -654,6 +729,222 @@ Cleanup:
         ITypeLib_Release(Library);
     StoreFreeKeys(Keys, Count);
     HeapFree(GetProcessHeap(), 0, ApplicationPath);
+    HeapFree(GetProcessHeap(), 0, ApplicationsPath);
+    return hr;
+}
+
+static
+PWSTR
+ComponentPath(
+    _In_ PCWSTR Application,
+    _In_opt_ PCWSTR Clsid)
+{
+    PWSTR Applications, Path = NULL, Components = NULL, Result;
+
+    Applications = StoreJoinPath(COMADMIN_CATALOG_ROOT_PATH, COMADMIN_APPLICATIONS_NAME);
+    if (Applications != NULL)
+        Path = StoreJoinPath(Applications, Application);
+    if (Path != NULL)
+        Components = StoreJoinPath(Path, COMADMIN_COMPONENTS_NAME);
+    HeapFree(GetProcessHeap(), 0, Applications);
+    HeapFree(GetProcessHeap(), 0, Path);
+
+    if (Components == NULL || Clsid == NULL)
+        return Components;
+
+    Result = StoreJoinPath(Components, Clsid);
+    HeapFree(GetProcessHeap(), 0, Components);
+    return Result;
+}
+
+HRESULT
+ComAdminMoveComponent(
+    _In_ PCWSTR Source,
+    _In_ PCWSTR Clsid,
+    _In_ PCWSTR Destination)
+{
+    PWSTR From, To;
+    HKEY hKey;
+    LONG Result;
+    HRESULT hr = E_OUTOFMEMORY;
+
+    From = ComponentPath(Source, Clsid);
+    To = ComponentPath(Destination, Clsid);
+    if (From == NULL || To == NULL)
+        goto Cleanup;
+
+    Result = RegCreateKeyExW(HKEY_LOCAL_MACHINE, To, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &hKey, NULL);
+    if (Result == ERROR_SUCCESS)
+    {
+        Result = SHCopyKeyW(HKEY_LOCAL_MACHINE, From, hKey, 0);
+        RegCloseKey(hKey);
+    }
+
+    hr = HRESULT_FROM_WIN32(Result);
+    if (SUCCEEDED(hr))
+        hr = WriteString(To, L"ApplicationID", Destination);
+    if (SUCCEEDED(hr))
+        hr = StoreDeleteKey(From);
+
+Cleanup:
+    HeapFree(GetProcessHeap(), 0, From);
+    HeapFree(GetProcessHeap(), 0, To);
+    return hr;
+}
+
+static
+BOOL
+IsClassRegistered(
+    _In_ PCWSTR Clsid)
+{
+    WCHAR Path[6 + GUID_CHARS];
+    HKEY hKey;
+
+    lstrcpyW(Path, L"CLSID\\");
+    lstrcatW(Path, Clsid);
+    if (RegOpenKeyExW(HKEY_CLASSES_ROOT, Path, 0, KEY_READ, &hKey) != ERROR_SUCCESS)
+        return FALSE;
+
+    RegCloseKey(hKey);
+    return TRUE;
+}
+
+static
+BOOL
+ApplicationIsLocked(
+    _In_ PCWSTR ApplicationsPath,
+    _In_ PCWSTR Application)
+{
+    PWSTR Path;
+    VARIANT Value;
+    BOOL Locked = FALSE;
+
+    Path = StoreJoinPath(ApplicationsPath, Application);
+    if (Path == NULL)
+        return FALSE;
+
+    if (SUCCEEDED(StoreReadValue(Path, L"Changeable", &Value)))
+    {
+        Locked = (V_VT(&Value) == VT_I4 && V_I4(&Value) == 0);
+        VariantClear(&Value);
+    }
+
+    HeapFree(GetProcessHeap(), 0, Path);
+    return Locked;
+}
+
+/* Takes a CLSID or a ProgID */
+static
+HRESULT
+GetComponentClsid(
+    _In_ const VARIANT *Components,
+    _Out_writes_(GUID_CHARS) PWSTR Clsid,
+    _Out_ PBOOL More)
+{
+    SAFEARRAY *Array;
+    VARIANT Element;
+    LONG Lower, Upper;
+    CLSID Guid;
+    HRESULT hr;
+
+    *More = FALSE;
+    VariantInit(&Element);
+    if (V_VT(Components) == (VT_VARIANT | VT_BYREF))
+        Components = V_VARIANTREF(Components);
+
+    if (V_VT(Components) == VT_BSTR)
+    {
+        hr = VariantCopy(&Element, (VARIANTARG *)Components);
+    }
+    else if (V_VT(Components) == (VT_ARRAY | VT_VARIANT))
+    {
+        Array = V_ARRAY(Components);
+        if (SafeArrayGetDim(Array) != 1 ||
+            FAILED(SafeArrayGetLBound(Array, 1, &Lower)) ||
+            FAILED(SafeArrayGetUBound(Array, 1, &Upper)))
+        {
+            return E_INVALIDARG;
+        }
+
+        /* FIXME: empty list */
+        if (Upper < Lower)
+            return E_NOTIMPL;
+
+        *More = (Upper > Lower);
+        hr = SafeArrayGetElement(Array, &Lower, &Element);
+    }
+    else
+    {
+        /* Catalog objects and collections are refused, despite the docs */
+        return E_INVALIDARG;
+    }
+
+    if (FAILED(hr))
+        return hr;
+
+    if (V_VT(&Element) == VT_BSTR && SysStringLen(V_BSTR(&Element)) != 0 &&
+        SUCCEEDED(CLSIDFromString(V_BSTR(&Element), &Guid)))
+    {
+        StringFromGUID2(&Guid, Clsid, GUID_CHARS);
+    }
+    else
+    {
+        hr = CO_E_CLASSSTRING;
+    }
+
+    VariantClear(&Element);
+    return hr;
+}
+
+HRESULT
+ComAdminMoveComponents(
+    _In_ PCWSTR Source,
+    _In_ const VARIANT *Components,
+    _In_ PCWSTR Destination)
+{
+    WCHAR Clsid[GUID_CHARS];
+    PWSTR ApplicationsPath, Path = NULL, *Keys = NULL;
+    PCWSTR SourceId, DestinationId;
+    ULONG Count = 0;
+    BOOL More = FALSE;
+    HRESULT hr;
+
+    ApplicationsPath = StoreJoinPath(COMADMIN_CATALOG_ROOT_PATH, COMADMIN_APPLICATIONS_NAME);
+    if (ApplicationsPath == NULL)
+        return E_OUTOFMEMORY;
+
+    hr = StoreEnumSubKeys(ApplicationsPath, &Keys, &Count);
+    if (SUCCEEDED(hr))
+        hr = FindApplication(ApplicationsPath, Source, Keys, Count, &SourceId);
+    if (SUCCEEDED(hr))
+        hr = FindApplication(ApplicationsPath, Destination, Keys, Count, &DestinationId);
+    if (FAILED(hr))
+        goto Cleanup;
+
+    if (ApplicationIsLocked(ApplicationsPath, SourceId))
+        hr = COMADMIN_E_COMP_MOVE_SOURCE;
+    else if (ApplicationIsLocked(ApplicationsPath, DestinationId))
+        hr = COMADMIN_E_COMP_MOVE_DEST;
+    else
+        hr = GetComponentClsid(Components, Clsid, &More);
+    if (FAILED(hr))
+        goto Cleanup;
+
+    Path = ComponentPath(SourceId, Clsid);
+    if (Path == NULL)
+        hr = E_OUTOFMEMORY;
+    else if (!StoreKeyExists(Path))
+        hr = IsClassRegistered(Clsid) ? COMADMIN_E_OBJECT_DOES_NOT_EXIST : COMADMIN_E_NOREGISTRYCLSID;
+    else if (lstrcmpiW(SourceId, DestinationId) != 0)
+        hr = ComAdminMoveComponent(SourceId, Clsid, DestinationId);
+
+    /* Windows only gets through one entry per call */
+    if (SUCCEEDED(hr) && More)
+        hr = COMADMIN_E_SESSION;
+
+Cleanup:
+    StoreFreeKeys(Keys, Count);
+    HeapFree(GetProcessHeap(), 0, Path);
     HeapFree(GetProcessHeap(), 0, ApplicationsPath);
     return hr;
 }

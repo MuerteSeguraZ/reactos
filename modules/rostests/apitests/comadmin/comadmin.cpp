@@ -998,7 +998,8 @@ static void check_value(ICatalogObject *obj, const WCHAR *prop, VARTYPE vt, cons
     {
         ok(V_VT(&value) == vt, "%ls: vt = %d\n", prop, V_VT(&value));
         if (SUCCEEDED(VariantChangeType(&string, &value, VARIANT_ALPHABOOL, VT_BSTR)))
-            ok(lstrcmpW(V_BSTR(&string), expected) == 0, "%ls = %ls, expected %ls\n", prop, V_BSTR(&string), expected);
+            ok(lstrcmpW(V_BSTR(&string) ? V_BSTR(&string) : L"", expected) == 0, "%ls = %ls, expected %ls\n", prop,
+               V_BSTR(&string), expected);
     }
     VariantClear(&value);
     VariantClear(&string);
@@ -1415,6 +1416,240 @@ static void test_interfaces(ICatalogCollection *comps)
     itfs->Release();
 }
 
+static const WCHAR kCompDerived[] = L"{8F0B5A10-0102-4D5E-9C3B-726F73746C62}";
+static const WCHAR kCompDisp[] = L"{8F0B5A10-0103-4D5E-9C3B-726F73746C62}";
+
+static void check_method(ICatalogCollection *itfs, const WCHAR *iid, const WCHAR *name, const WCHAR *index)
+{
+    ICatalogCollection *methods;
+    HRESULT hr;
+    LONG i, count = 0;
+
+    methods = get_related(itfs, L"MethodsForInterface", iid, &hr);
+    if (methods == NULL)
+        return;
+
+    test_hr(methods->Populate(), S_OK);
+    methods->get_Count(&count);
+    for (i = 0; i < count; i++)
+    {
+        ICatalogObject *obj = get_object(methods, i);
+        VARIANT value;
+
+        if (obj == NULL)
+            continue;
+
+        VariantInit(&value);
+        obj->get_Name(&value);
+        if (V_VT(&value) == VT_BSTR && !lstrcmpW(V_BSTR(&value), name))
+        {
+            check_value(obj, L"Index", VT_I4, index);
+            VariantClear(&value);
+            obj->Release();
+            methods->Release();
+            return;
+        }
+        VariantClear(&value);
+        obj->Release();
+    }
+    ok(0, "method %ls not found\n", name);
+    methods->Release();
+}
+
+static void test_inherited_methods(ICatalogCollection *comps)
+{
+    ICatalogCollection *itfs;
+    HRESULT hr;
+    LONG count = -1;
+
+    itfs = get_related(comps, L"InterfacesForComponent", kCompBoth, &hr);
+    if (itfs == NULL)
+        return;
+
+    test_hr(itfs->Populate(), S_OK);
+    itfs->get_Count(&count);
+    ok(count == 3, "interfaces = %ld\n", count);
+    check_method(itfs, kCompDerived, L"BaseCall", L"3");
+    check_method(itfs, kCompDerived, L"DerivedCall", L"4");
+    check_method(itfs, kCompDisp, L"Poke", L"7");
+    itfs->Release();
+}
+
+static void test_interface_writes(ICatalogCollection *comps)
+{
+    ICatalogCollection *itfs, *methods;
+    ICatalogObject *obj;
+    HRESULT hr;
+
+    itfs = get_related(comps, L"InterfacesForComponent", kCompApartment, &hr);
+    if (itfs == NULL)
+        return;
+
+    test_hr(itfs->Populate(), S_OK);
+    test_hr(itfs->Remove(0), E_NOTIMPL);
+    obj = get_object(itfs, 0);
+    if (obj != NULL)
+    {
+        test_hr(put_string(obj, L"Name", L"x"), E_INVALIDARG);
+        test_hr(put_string(obj, L"Description", L"text"), S_OK);
+        test_hr(put_long(obj, L"QueuingEnabled", 1), S_OK);
+        test_hr(save(itfs, 1), S_OK);
+        obj->Release();
+    }
+
+    test_hr(itfs->Populate(), S_OK);
+    obj = get_object(itfs, 0);
+    if (obj != NULL)
+    {
+        check_value(obj, L"Description", VT_BSTR, L"text");
+        check_value(obj, L"QueuingEnabled", VT_BOOL, L"True");
+        test_hr(put_long(obj, L"Description", 5), S_OK);
+        test_hr(save(itfs, 1), S_OK);
+        obj->Release();
+    }
+
+    test_hr(itfs->Populate(), S_OK);
+    obj = get_object(itfs, 0);
+    if (obj != NULL)
+    {
+        /* The number's bytes, read back as text */
+        check_value(obj, L"Description", VT_BSTR, L"\x0005");
+        obj->Release();
+    }
+
+    methods = get_related(itfs, L"MethodsForInterface", kCompInterface, &hr);
+    if (methods != NULL)
+    {
+        test_hr(methods->Populate(), S_OK);
+        obj = get_object(methods, 0);
+        if (obj != NULL)
+        {
+            test_hr(put_long(obj, L"Index", 9), E_INVALIDARG);
+            test_hr(put_string(obj, L"Description", L"method"), S_OK);
+            test_hr(put_long(obj, L"AutoComplete", 7), S_OK);
+            test_hr(save(methods, 1), S_OK);
+            obj->Release();
+        }
+        test_hr(methods->Populate(), S_OK);
+        obj = get_object(methods, 0);
+        if (obj != NULL)
+        {
+            check_value(obj, L"Description", VT_BSTR, L"method");
+            check_value(obj, L"AutoComplete", VT_BOOL, L"True");
+            obj->Release();
+        }
+        methods->Release();
+    }
+    itfs->Release();
+}
+
+static HRESULT move_component(ICOMAdminCatalog2 *cat, const WCHAR *from, const WCHAR *component, const WCHAR *to)
+{
+    BSTR bFrom = from ? SysAllocString(from) : NULL, bTo = SysAllocString(to);
+    VARIANT value;
+    HRESULT hr;
+
+    V_VT(&value) = VT_BSTR;
+    V_BSTR(&value) = SysAllocString(component);
+    hr = cat->MoveComponents(bFrom, &value, bTo);
+
+    VariantClear(&value);
+    SysFreeString(bFrom);
+    SysFreeString(bTo);
+    return hr;
+}
+
+/* Passes the component as an array, repeated if asked */
+static HRESULT move_array(ICOMAdminCatalog2 *cat, const WCHAR *from, const WCHAR *component, LONG entries,
+                          const WCHAR *to)
+{
+    BSTR bFrom = SysAllocString(from), bTo = SysAllocString(to);
+    SAFEARRAY *array = SafeArrayCreateVector(VT_VARIANT, 0, entries);
+    VARIANT value;
+    HRESULT hr;
+    LONG i;
+
+    V_VT(&value) = VT_BSTR;
+    V_BSTR(&value) = SysAllocString(component);
+    for (i = 0; i < entries; i++)
+        SafeArrayPutElement(array, &i, &value);
+    VariantClear(&value);
+
+    V_VT(&value) = VT_ARRAY | VT_VARIANT;
+    V_ARRAY(&value) = array;
+    hr = cat->MoveComponents(bFrom, &value, bTo);
+
+    VariantClear(&value);
+    SysFreeString(bFrom);
+    SysFreeString(bTo);
+    return hr;
+}
+
+static void check_count(ICatalogCollection *coll, LONG expected)
+{
+    LONG count = -1;
+
+    test_hr(coll->Populate(), S_OK);
+    coll->get_Count(&count);
+    ok(count == expected, "count = %ld, expected %ld\n", count, expected);
+}
+
+/* Moves kCompBoth to the other application and back */
+static void test_move(ICOMAdminCatalog2 *cat, ICatalogCollection *apps, ICatalogCollection *comps,
+                      const WCHAR *app, const WCHAR *other)
+{
+    ICatalogCollection *dest;
+    ICatalogObject *obj;
+    HRESULT hr;
+
+    dest = get_related(apps, L"Components", other, &hr);
+    if (dest == NULL)
+        return;
+
+    test_hr(move_component(cat, NULL, kCompBoth, other), HRESULT_FROM_WIN32(1780));
+    test_hr(move_array(cat, app, L"RosTest.NoSuchProgID", 1, other), CO_E_CLASSSTRING);
+    test_hr(move_array(cat, app, L"RosTest.Apartment", 1, other), S_OK);
+    check_count(dest, 1);
+    test_hr(move_component(cat, app, kCompApartment, other), COMADMIN_E_OBJECT_DOES_NOT_EXIST);
+    test_hr(move_component(cat, other, L"RosTest.Apartment", app), S_OK);
+    check_count(dest, 0);
+    test_hr(move_component(cat, app, kCompBoth, L"NoSuchApplication"), COMADMIN_E_OBJECT_DOES_NOT_EXIST);
+    test_hr(move_component(cat, app, kCompBoth, app), S_OK);
+
+    test_hr(move_component(cat, app, kCompBoth, other), S_OK);
+    check_count(comps, 1);
+    check_count(dest, 1);
+    check_component(dest, kCompBoth, L"ApplicationID", VT_BSTR, other);
+    check_component(dest, kCompBoth, L"MinPoolSize", VT_I4, L"5");
+
+    test_hr(move_array(cat, other, kCompBoth, 2, app), COMADMIN_E_SESSION);
+    check_count(comps, 2);
+    check_count(dest, 0);
+    test_hr(move_component(cat, app, L"{11111111-1111-1111-1111-111111111111}", other), COMADMIN_E_NOREGISTRYCLSID);
+    test_hr(move_component(cat, app, kCompBoth, other), S_OK);
+    check_count(dest, 1);
+
+    /* The same through the ApplicationID property */
+    obj = get_object(dest, find_key(dest, kCompBoth));
+    if (obj != NULL)
+    {
+        test_hr(put_string(obj, L"ApplicationID", L"{11111111-1111-1111-1111-111111111111}"), S_OK);
+        test_hr(save(dest, 1), COMADMIN_E_OBJECT_PARENT_MISSING);
+        obj->Release();
+    }
+    check_count(dest, 1);
+    obj = get_object(dest, find_key(dest, kCompBoth));
+    if (obj != NULL)
+    {
+        test_hr(put_string(obj, L"ApplicationID", app), S_OK);
+        test_hr(save(dest, 1), S_OK);
+        obj->Release();
+    }
+    check_count(dest, 0);
+    check_count(comps, 2);
+    dest->Release();
+}
+
 static void test_component_rules(ICatalogCollection *comps)
 {
     /* Just-in-time activation needs synchronization */
@@ -1511,7 +1746,10 @@ static void test_install(ICOMAdminCatalog2 *cat)
     }
 
     test_interfaces(comps);
+    test_inherited_methods(comps);
+    test_interface_writes(comps);
     test_component_rules(comps);
+    test_move(cat, apps, comps, app, other);
 
     /* Installing again keeps the settings, but not the description */
     test_hr(comps->Populate(), S_OK);

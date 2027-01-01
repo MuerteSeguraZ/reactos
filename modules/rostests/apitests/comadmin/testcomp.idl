@@ -14,16 +14,41 @@ interface IRosTestComp : IUnknown
     HRESULT Second([out, retval] long *Value);
 };
 
+[object, uuid(8F0B5A10-0101-4D5E-9C3B-726F73746C62)]
+interface IRosTestBase : IUnknown
+{
+    HRESULT BaseCall([in] long Value);
+};
+
+[object, uuid(8F0B5A10-0102-4D5E-9C3B-726F73746C62)]
+interface IRosTestDerived : IRosTestBase
+{
+    HRESULT DerivedCall([in] long Value);
+};
+
 [uuid(8F0B5A10-0200-4D5E-9C3B-726F73746C62), version(1.0)]
 library RosTestCompLib
 {
     importlib("stdole2.tlb");
 
+    [uuid(8F0B5A10-0103-4D5E-9C3B-726F73746C62)]
+    dispinterface DRosTestDisp
+    {
+        properties:
+        methods:
+            [id(1)] void Poke([in] long Value);
+    };
+
     [uuid(8F0B5A10-0001-4D5E-9C3B-726F73746C62)]
     coclass RosTestApartment { interface IRosTestComp; };
 
     [uuid(8F0B5A10-0002-4D5E-9C3B-726F73746C62)]
-    coclass RosTestBoth { interface IRosTestComp; };
+    coclass RosTestBoth
+    {
+        interface IRosTestComp;
+        interface IRosTestDerived;
+        dispinterface DRosTestDisp;
+    };
 
     /* Never registered */
     [uuid(8F0B5A10-0003-4D5E-9C3B-726F73746C62)]

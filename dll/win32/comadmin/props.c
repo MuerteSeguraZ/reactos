@@ -128,7 +128,7 @@ static const COMADMIN_PROPERTY g_InterfaceProps[] =
     PROP_SPECIAL("Name", PropReadOnly, L""),
     PROP_SPECIAL("IID", PropReadOnly, L""),
     PROP_SPECIAL("CLSID", PropReadOnly, L""),
-    PROP_STRING("Description", ""),
+    PROP_TEXT("Description"),
     PROP_BOOL("QueuingEnabled", 0),
     PROP_FLAG("QueuingSupported", 0)
 };
@@ -139,7 +139,7 @@ static const COMADMIN_PROPERTY g_MethodProps[] =
     PROP_SPECIAL("Name", PropReadOnly, L""),
     PROP_SPECIAL("CLSID", PropReadOnly, L""),
     PROP_SPECIAL("IID", PropReadOnly, L""),
-    PROP_STRING("Description", ""),
+    PROP_TEXT("Description"),
     PROP_BOOL("AutoComplete", 0)
 };
 
@@ -410,7 +410,7 @@ ComAdminConvertValue(
             break;
 
         case PropText:
-            /* Component strings take VT_I4 too */
+            /* Component, interface and method strings take VT_I4 too */
             if (V_VT(&Value) == VT_BSTR || V_VT(&Value) == VT_I2 || V_VT(&Value) == VT_I4)
                 hr = VariantCopy(Result, &Value);
             break;

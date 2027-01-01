@@ -775,7 +775,14 @@ catalog_MoveComponents(
     _In_ VARIANT * pVarCLSIDOrProgID,
     _In_ BSTR bstrDestinationApplicationIDOrName)
 {
-    return E_NOTIMPL;
+    /* What Windows' marshaling reports for a NULL name */
+    if (bstrSourceApplicationIDOrName == NULL || bstrDestinationApplicationIDOrName == NULL)
+        return HRESULT_FROM_WIN32(RPC_X_NULL_REF_POINTER);
+
+    if (pVarCLSIDOrProgID == NULL)
+        return E_INVALIDARG;
+
+    return ComAdminMoveComponents(bstrSourceApplicationIDOrName, pVarCLSIDOrProgID, bstrDestinationApplicationIDOrName);
 }
 
 static

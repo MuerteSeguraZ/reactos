@@ -283,13 +283,6 @@ object_put_Value(
     if (This->Loaded && This->Props[Index].Kind == PropId)
         return E_NOTIMPL;
 
-    /* FIXME: interface and method writes */
-    if ((This->Type == CollectionInterfaces || This->Type == CollectionMethods) &&
-        This->Props[Index].Kind != PropReadOnly)
-    {
-        return E_NOTIMPL;
-    }
-
     hr = ComAdminConvertValue(&This->Props[Index], &val, &Value);
     if (FAILED(hr))
         return hr;
@@ -602,29 +595,42 @@ ObjectStoredFlagIsClear(
     return Clear;
 }
 
-/* Components are locked by their application */
+/* Components are stored under their application */
+static
+PWSTR
+ObjectApplicationPath(
+    _In_ PCOMADMIN_OBJECT This)
+{
+    PWSTR Path, Separator;
+
+    Path = StoreDuplicateString(This->CollectionPath);
+    if (Path == NULL)
+        return NULL;
+
+    Separator = wcsrchr(Path, L'\\');
+    if (Separator != NULL)
+        *Separator = L'\0';
+
+    return Path;
+}
+
 static
 BOOL
 ObjectApplicationIsLocked(
     _In_ PCOMADMIN_OBJECT This)
 {
-    PWSTR Path, Separator;
+    PWSTR Path;
     VARIANT Value;
     BOOL Locked = FALSE;
 
-    Path = StoreDuplicateString(This->CollectionPath);
+    Path = ObjectApplicationPath(This);
     if (Path == NULL)
         return FALSE;
 
-    Separator = wcsrchr(Path, L'\\');
-    if (Separator != NULL)
+    if (SUCCEEDED(StoreReadValue(Path, L"Changeable", &Value)))
     {
-        *Separator = L'\0';
-        if (SUCCEEDED(StoreReadValue(Path, L"Changeable", &Value)))
-        {
-            Locked = (V_VT(&Value) == VT_I4 && V_I4(&Value) == 0);
-            VariantClear(&Value);
-        }
+        Locked = (V_VT(&Value) == VT_I4 && V_I4(&Value) == 0);
+        VariantClear(&Value);
     }
 
     HeapFree(GetProcessHeap(), 0, Path);
@@ -647,13 +653,21 @@ ObjectCheckComponent(
 {
     LONG Model = V_I4(ObjectValue(This, L"ThreadingModel"));
     PCWSTR Application = V_BSTR(ObjectValue(This, L"ApplicationID"));
+    PWSTR Path, Destination;
+    BOOL Exists = TRUE;
 
     if (ObjectApplicationIsLocked(This))
         return COMADMIN_E_NOTCHANGEABLE;
 
-    /* FIXME: moving a component to another application isn't measured */
-    if (Application != NULL && wcsstr(This->CollectionPath, Application) == NULL)
-        return E_NOTIMPL;
+    /* A new ApplicationID moves the component */
+    Path = StoreJoinPath(COMADMIN_CATALOG_ROOT_PATH, COMADMIN_APPLICATIONS_NAME);
+    Destination = Path ? StoreJoinPath(Path, Application) : NULL;
+    if (Destination != NULL)
+        Exists = StoreKeyExists(Destination);
+    HeapFree(GetProcessHeap(), 0, Path);
+    HeapFree(GetProcessHeap(), 0, Destination);
+    if (!Exists)
+        return COMADMIN_E_OBJECT_PARENT_MISSING;
 
     /* Transactions turn these on by themselves, see ComAdminObjectWrite */
     if (V_I4(ObjectValue(This, L"Transaction")) < COMADMIN_TRANSACTION_SUPPORTED &&
@@ -709,6 +723,10 @@ ComAdminObjectCheckWrite(
     if (This->Type == CollectionComponents)
         return ObjectCheckComponent(This);
 
+    /* Windows lets these change even in a locked application */
+    if (This->Type == CollectionInterfaces || This->Type == CollectionMethods)
+        return S_OK;
+
     if (This->Type == CollectionApplications)
     {
         Index = ObjectFindProperty(This, L"Changeable");
@@ -752,6 +770,73 @@ ComAdminObjectCheckWrite(
     return (This->Type == CollectionRoles) ? COMADMIN_E_ROLEEXISTS : E_NOTIMPL;
 }
 
+/* Follows an ApplicationID change after the component was written */
+static
+HRESULT
+ObjectMoveComponent(
+    _In_ PCOMADMIN_OBJECT This)
+{
+    PCWSTR Destination = V_BSTR(ObjectValue(This, L"ApplicationID"));
+    PWSTR Path, Source, NewPath, Components = NULL;
+    HRESULT hr = S_OK;
+
+    Path = ObjectApplicationPath(This);
+    if (Path == NULL)
+        return E_OUTOFMEMORY;
+
+    Source = wcsrchr(Path, L'\\') + 1;
+    if (lstrcmpiW(Source, Destination) != 0)
+    {
+        hr = ComAdminMoveComponent(Source, This->SavedKey, Destination);
+        if (SUCCEEDED(hr))
+        {
+            NewPath = StoreJoinPath(COMADMIN_CATALOG_ROOT_PATH, COMADMIN_APPLICATIONS_NAME);
+            Source = NewPath ? StoreJoinPath(NewPath, Destination) : NULL;
+            if (Source != NULL)
+                Components = StoreJoinPath(Source, COMADMIN_COMPONENTS_NAME);
+            HeapFree(GetProcessHeap(), 0, NewPath);
+            HeapFree(GetProcessHeap(), 0, Source);
+
+            if (Components != NULL)
+            {
+                HeapFree(GetProcessHeap(), 0, This->CollectionPath);
+                This->CollectionPath = Components;
+            }
+        }
+    }
+
+    HeapFree(GetProcessHeap(), 0, Path);
+    return hr;
+}
+
+/* Windows saves the number as is, so its bytes read back as text */
+static
+HRESULT
+ObjectNumberToString(
+    _In_ VARIANT *Number,
+    _Out_ VARIANT *String)
+{
+    WCHAR Text[3] = { 0 };
+    VARIANT Long;
+    HRESULT hr;
+
+    VariantInit(String);
+    VariantInit(&Long);
+    hr = VariantChangeType(&Long, Number, 0, VT_I4);
+    if (FAILED(hr))
+        return hr;
+
+    Text[0] = LOWORD(V_I4(&Long));
+    Text[1] = HIWORD(V_I4(&Long));
+
+    V_BSTR(String) = SysAllocString(Text);
+    if (V_BSTR(String) == NULL)
+        return E_OUTOFMEMORY;
+
+    V_VT(String) = VT_BSTR;
+    return S_OK;
+}
+
 static
 HRESULT
 ObjectWriteProperty(
@@ -767,7 +852,12 @@ ObjectWriteProperty(
         return S_OK;
 
     VariantInit(&Value);
-    if (Property->VarType == VT_BSTR)
+    if ((This->Type == CollectionInterfaces || This->Type == CollectionMethods) &&
+        Property->VarType == VT_BSTR && V_VT(&This->Values[Index]) != VT_BSTR)
+    {
+        hr = ObjectNumberToString(&This->Values[Index], &Value);
+    }
+    else if (Property->VarType == VT_BSTR)
         hr = VariantChangeType(&Value, &This->Values[Index], 0, VT_BSTR);
     else
         hr = VariantCopy(&Value, &This->Values[Index]);
@@ -822,6 +912,9 @@ ComAdminObjectWrite(
         This->SavedKey = SavedKey;
         SavedKey = NULL;
     }
+
+    if (SUCCEEDED(hr) && This->Type == CollectionComponents)
+        hr = ObjectMoveComponent(This);
 
 Cleanup:
     HeapFree(GetProcessHeap(), 0, SavedKey);

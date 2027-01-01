@@ -248,6 +248,20 @@ ComAdminInstallComponent(
     _In_opt_ PCWSTR TypeLib,
     _In_opt_ PCWSTR ProxyStub);
 
+_Check_return_
+HRESULT
+ComAdminMoveComponent(
+    _In_ PCWSTR Source,
+    _In_ PCWSTR Clsid,
+    _In_ PCWSTR Destination);
+
+_Check_return_
+HRESULT
+ComAdminMoveComponents(
+    _In_ PCWSTR Source,
+    _In_ const VARIANT *Components,
+    _In_ PCWSTR Destination);
+
 VOID
 ComAdminUnregisterComponent(
     _In_ PCWSTR Clsid);

@@ -652,7 +652,8 @@ collection_SaveChanges(
     This->RemovedCount = 0;
 
     /* Component failures are reported as a whole */
-    if (This->Type == CollectionComponents && FAILED(hr) && hr != E_OUTOFMEMORY && hr != E_NOTIMPL)
+    if (This->Type == CollectionComponents && FAILED(hr) && hr != E_OUTOFMEMORY &&
+        hr != COMADMIN_E_OBJECT_PARENT_MISSING)
         hr = COMADMIN_E_OBJECTERRORS;
 
     *pcChanges = Changes;
